@@ -10,6 +10,7 @@
           <VOUCHER VCHTYPE="Stock Journal" ACTION="Create">
             <DATE>{{ tallyDate }}</DATE>
             <VOUCHERTYPENAME>Stock Journal</VOUCHERTYPENAME>
+            {% if voucherNumber %}<VOUCHERNUMBER>{{ voucherNumber }}</VOUCHERNUMBER>{% endif %}
             <NARRATION>{{ narration }}</NARRATION>
             <INVENTORYENTRIESIN.LIST>
               <STOCKITEMNAME>{{ destItem }}</STOCKITEMNAME>
