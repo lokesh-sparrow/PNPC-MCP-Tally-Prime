@@ -395,6 +395,7 @@ function syncVoucherItemsXml(fromDate: string, toDate: string): string {
 // levels of nested TDL EXPLODE — confirmed live safe (no hang) and correct
 // (godown/batch only populate where actually set, verified against known
 // ground truth). Same chunked, additive-by-date-range model as syncVouchers.
+// Writes one row per stock line (not per godown/batch allocation) so totals match Tally.
 export async function syncVoucherItems(from: string, to: string): Promise<string> {
   const { companyName, wasCleared, previousCompany } = await ensureCacheCompanyMatch();
 
@@ -406,6 +407,7 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
   const toIso = toIsoDate(to);
 
   let itemCount = 0;
+  let splitLines = 0;
   await db.exec("BEGIN");
   try {
     await db.query(
@@ -419,29 +421,36 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
       if (!rawItems) continue;
       const items = Array.isArray(rawItems) ? rawItems : [rawItems];
       for (const item of items) {
+        // One row per stock line. A line can carry several godown/batch
+        // allocations (Tally also repeats an identical one on some lines), and
+        // each allocation reports the whole line's quantity and amount, so
+        // writing a row per allocation counted that line two or three times.
+        // The per-allocation split is not readable over the gateway, so the
+        // line's own total goes in once and its godowns/batches are combined.
         const rawBatches = item.BATCH;
-        const batches = rawBatches ? (Array.isArray(rawBatches) ? rawBatches : [rawBatches]) : [{}];
-        for (const batch of batches) {
-          itemCount++;
-          await db.query(
-            `INSERT INTO voucher_items
-               (voucher_guid, date, voucher_type, voucher_number, stock_item, qty, rate, amount, is_deemed_positive, godown, batch)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-            [
-              str(v.VOUCHER_GUID),
-              date,
-              str(v.VOUCHER_TYPE),
-              str(v.VOUCHER_NUMBER),
-              str(item.STOCK_ITEM),
-              num(item.QTY),
-              str(item.RATE),
-              num(item.AMOUNT),
-              item.IS_DEEMED_POSITIVE === 1 || item.IS_DEEMED_POSITIVE === "1",
-              str(batch.GODOWN) || null,
-              str(batch.BATCH) || null,
-            ]
-          );
-        }
+        const batches: Record<string, unknown>[] = rawBatches ? (Array.isArray(rawBatches) ? rawBatches : [rawBatches]) : [];
+        const godowns = [...new Set(batches.map((b) => str(b.GODOWN)).filter((x): x is string => !!x))];
+        const batchNames = [...new Set(batches.map((b) => str(b.BATCH)).filter((x): x is string => !!x))];
+        if (godowns.length > 1 || batchNames.length > 1) splitLines++;
+        itemCount++;
+        await db.query(
+          `INSERT INTO voucher_items
+             (voucher_guid, date, voucher_type, voucher_number, stock_item, qty, rate, amount, is_deemed_positive, godown, batch)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [
+            str(v.VOUCHER_GUID),
+            date,
+            str(v.VOUCHER_TYPE),
+            str(v.VOUCHER_NUMBER),
+            str(item.STOCK_ITEM),
+            num(item.QTY),
+            str(item.RATE),
+            num(item.AMOUNT),
+            item.IS_DEEMED_POSITIVE === 1 || item.IS_DEEMED_POSITIVE === "1",
+            godowns.length ? godowns.join(" + ") : null,
+            batchNames.length ? batchNames.join(" + ") : null,
+          ]
+        );
       }
     }
     await db.exec("COMMIT");
@@ -455,8 +464,14 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
     `into this session's SQL cache table 'voucher_items' for company "${companyName}" (cleared when this session ends). ` +
     `Query it directly for movement analysis (SUM(qty) grouped by stock_item/voucher_type/date), ` +
     `godown-wise stock (GROUP BY godown), or batch-level detail — there is no separate "report" tool for these, ` +
-    `it's just SQL over this table via query_sql. Note: qty/amount are unsigned as Tally stores them — use ` +
+    `it's just SQL over this table via query_sql. Each row is one stock line, so SUM(qty) and SUM(amount) match Tally. ` +
+    `Note: qty/amount are unsigned as Tally stores them — use ` +
     `is_deemed_positive and voucher_type together to determine inward vs outward direction for movement analysis.` +
+    (splitLines
+      ? ` ${splitLines} line(s) are spread over more than one godown or batch; for those, godown/batch show the names joined ` +
+        `with " + " and the quantity is the line's full total (Tally's per-godown split can't be read), so godown-wise figures ` +
+        `for those lines are approximate while totals stay exact.`
+      : "") +
     companyChangeNote(wasCleared, previousCompany, companyName)
   );
 }

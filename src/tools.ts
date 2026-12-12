@@ -2956,8 +2956,8 @@ export const tools = [
   {
     name: "sync_voucher_items_to_sql",
     description:
-      "Pull voucher INVENTORY LINE ITEMS (stock item, qty, rate, amount, godown, batch — one row per item per " +
-      "batch allocation) for one date range into this session's SQL cache, so query_sql can compute movement " +
+      "Pull voucher INVENTORY LINE ITEMS (stock item, qty, rate, amount, godown, batch — one row per stock line; a line " +
+      "spread over several godowns/batches shows their names joined with ' + ' and keeps the line's full total) for one date range into this session's SQL cache, so query_sql can compute movement " +
       "analysis, godown-wise stock, or batch detail directly. This is the raw data those analyses need — Tally " +
       "has no exportable 'Movement Analysis'/'Stock Ageing Analysis'/'Godown Summary' report reachable over the " +
       "gateway (confirmed live against all 138 registered report names, and confirmed live that per-godown " +

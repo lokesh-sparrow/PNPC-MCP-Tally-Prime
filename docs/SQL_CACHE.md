@@ -19,8 +19,7 @@ a single request large enough to risk Tally's gateway timing out. Re-running
 it for a range you already synced just refreshes that range.
 
 `sync_voucher_items_to_sql(from, to)` pulls voucher **inventory line items**
-(stock item, qty, rate, amount, godown, batch) — one row per item per batch
-allocation — for one date range into the same cache, additive by date range
+(stock item, qty, rate, amount, godown, batch) — one row per stock line — for one date range into the same cache, additive by date range
 like `sync_vouchers_to_sql`. This is deliberately the *only* way this
 connector exposes movement analysis, godown-wise stock, or batch/ageing
 detail: Tally has no exportable "Movement Analysis"/"Stock Ageing
@@ -171,6 +170,12 @@ query_sql: SELECT voucher_type, SUM(amount) FROM voucher_ledger_entries
   for that, `sync_voucher_items_to_sql` for the inventory line items, or
   `sync_voucher_ledger_entries_to_sql` for the ledger lines (which ledger,
   how much) inside each voucher.
+- **One row per stock line.** `SUM(qty)` and `SUM(amount)` over `voucher_items`
+  match Tally. If a line is spread over more than one godown or batch, `godown`
+  and `batch` show the names joined with ` + ` and the row keeps the line's full
+  quantity and amount (the per-godown split can't be read over the gateway), so
+  godown-wise figures for those lines are approximate while totals stay exact.
+  The sync result says how many lines were like this.
 - **`qty`/`amount` in `voucher_items` are unsigned**, exactly as Tally stores
   them on the inventory entry — there is no single sign convention across
   voucher types. Use `is_deemed_positive` together with `voucher_type` to
