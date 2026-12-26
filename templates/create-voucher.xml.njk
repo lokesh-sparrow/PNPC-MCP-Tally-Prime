@@ -37,6 +37,8 @@
             {% if buyerCountry %}<COUNTRYOFRESIDENCE>{{ buyerCountry }}</COUNTRYOFRESIDENCE>{% endif %}
             {% if placeOfSupplyEmirate %}<EMIRATEPOS>{{ placeOfSupplyEmirate }}</EMIRATEPOS>{% endif %}
             {% if placeOfSupplyCountry %}<PLACEOFSUPPLYCOUNTRY>{{ placeOfSupplyCountry }}</PLACEOFSUPPLYCOUNTRY>{% endif %}
+            {% if voucherCostCentre %}<COSTCENTRENAME>{{ voucherCostCentre }}</COSTCENTRENAME>
+            <ISCOSTCENTRE>Yes</ISCOSTCENTRE>{% endif %}
             <NARRATION>{{ narration }}</NARRATION>
             {% for entry in entries %}{% if isAccountingInvoice %}<LEDGERENTRIES.LIST>{% else %}<ALLLEDGERENTRIES.LIST>{% endif %}
               <LEDGERNAME>{{ entry.ledgerName }}</LEDGERNAME>

@@ -17,7 +17,8 @@ export const tools = [
       "ledger, without pulling and scanning the entire ledger list yourself. Matches on exact/prefix/substring, " +
       "then falls back to a loose in-order character match for abbreviations and typos (e.g. 'vro' finds 'VRO " +
       "Technology'). Returns at most the top 20 matches, ranked best first; an empty result means create the " +
-      "ledger — nothing close enough exists yet. Each ledger includes VATTINNUMBER, VATDEALERTYPE, STATE, and " +
+      "ledger — nothing close enough exists yet. COSTCENTRESAPPLICABLE says whether the ledger accepts a cost " +
+      "centre at all. Each ledger includes VATTINNUMBER, VATDEALERTYPE, STATE, and " +
       "COUNTRY (the values set via create_ledger's trn/vatDealerType/state/country fields, blank if never set), " +
       "plus GSTIN, PAN, GSTREGISTRATIONTYPE, GSTTYPEOFSUPPLY, and CONTACTPERSON (set via create_ledger's " +
       "gstin/pan/gstRegistrationType/gstTypeOfSupply/contactPerson fields — GSTIN/PAN/GSTREGISTRATIONTYPE are " +
@@ -385,7 +386,13 @@ export const tools = [
         },
         openingBalance: {
           type: "number",
-          description: "Opening balance (optional, defaults to 0)",
+          description:
+            "Opening balance (optional). Defaults to 0 for a new ledger; when altering an existing one, omit it to leave its opening balance as it is.",
+        },
+        costCentresApplicable: {
+          type: "boolean",
+          description:
+            "Tally's 'Cost centres are applicable' setting on this ledger. Must be on for any ledger line that carries a costCentre — Tally silently drops the cost centre otherwise. Turn it on for an existing ledger by passing oldName. Omit to leave it unchanged.",
         },
         maintainBillWise: {
           type: "boolean",
@@ -572,6 +579,7 @@ export const tools = [
         placeOfSupplyCountry: { type: "string", description: "UAE VAT Place of Supply Country (Tally's PLACEOFSUPPLYCOUNTRY field), e.g. 'UAE'." },
         narration: { type: "string", description: "Narration / description for the voucher" },
         mode: { type: "string", enum: ["As Voucher", "Accounting Invoice"], description: "Tally's voucher entry mode (the 'Change Voucher Mode' choice in the voucher screen). 'Accounting Invoice' posts it as an invoice with plain ledger lines, the way invoice-mode Tax Invoices are entered — partyLedger is then required. 'As Voucher' posts the normal Dr/Cr voucher view and records that mode. Omit to post the normal voucher view without stamping a mode (right for Payment, Receipt, Contra). For Item Invoice (stock lines) use create_sales_invoice and its siblings instead." },
+        voucherCostCentre: { type: "string", description: "Tally's 'Cost Centre/Classes' box at the top of an invoice screen — needs mode 'Accounting Invoice'. Fills the box and, as Tally itself does, allocates this cost centre to every line whose ledger has cost centres applicable (a line's own costCentre wins). Use this rather than setting costCentre line by line when the whole invoice belongs to one cost centre." },
         partyLedger: { type: "string", description: "The customer or supplier ledger the invoice is raised on — required with mode 'Accounting Invoice', and must be one of this voucher's own ledger lines (it's placed first and marked as the party, as Tally does)." },
         debitLedger: { type: "string", description: "Ledger name to debit (simple 2-leg mode; omit if using 'entries')" },
         creditLedger: { type: "string", description: "Ledger name to credit (simple 2-leg mode; omit if using 'entries')" },
@@ -621,7 +629,11 @@ export const tools = [
               type: { type: "string", enum: ["debit", "credit"] },
               billName: { type: "string" },
               billType: { type: "string" },
-              costCentre: { type: "string" },
+              costCentre: {
+                type: "string",
+                description:
+                  "Cost centre for this line only. The ledger must have cost centres applicable. For an invoice's 'Cost Centre/Classes' box, use voucherCostCentre instead.",
+              },
               costCategory: { type: "string" },
               description: { type: "array", items: { type: "string" }, description: "Additional description lines for this ledger line, one array entry per line." },
             },
@@ -669,7 +681,8 @@ export const tools = [
               referenceDate: { type: "string", description: "Date for the reference above, in DD-MM-YYYY format." },
               narration: { type: "string", description: "Required and must be non-empty — the key this tool uses to confirm a voucher posted. Must be unique per voucherType across the batch." },
               mode: { type: "string", enum: ["As Voucher", "Accounting Invoice"], description: "Tally's voucher entry mode (the 'Change Voucher Mode' choice in the voucher screen). 'Accounting Invoice' posts it as an invoice with plain ledger lines, the way invoice-mode Tax Invoices are entered — partyLedger is then required. 'As Voucher' posts the normal Dr/Cr voucher view and records that mode. Omit to post the normal voucher view without stamping a mode (right for Payment, Receipt, Contra). For Item Invoice (stock lines) use create_sales_invoice and its siblings instead." },
-              partyLedger: { type: "string", description: "The customer or supplier ledger the invoice is raised on — required with mode 'Accounting Invoice', and must be one of this voucher's own ledger lines (it's placed first and marked as the party, as Tally does)." },
+              voucherCostCentre: { type: "string", description: "Tally's 'Cost Centre/Classes' box at the top of an invoice screen — needs mode 'Accounting Invoice'. Fills the box and, as Tally itself does, allocates this cost centre to every line whose ledger has cost centres applicable (a line's own costCentre wins). Use this rather than setting costCentre line by line when the whole invoice belongs to one cost centre." },
+        partyLedger: { type: "string", description: "The customer or supplier ledger the invoice is raised on — required with mode 'Accounting Invoice', and must be one of this voucher's own ledger lines (it's placed first and marked as the party, as Tally does)." },
               debitLedger: { type: "string", description: "Ledger to debit (simple 2-leg mode; omit if using 'entries')" },
               creditLedger: { type: "string", description: "Ledger to credit (simple 2-leg mode; omit if using 'entries')" },
               amount: { type: "number", description: "Amount (simple 2-leg mode; omit if using 'entries')" },
@@ -2853,6 +2866,7 @@ export const tools = [
         placeOfSupplyCountry: { type: "string", description: "UAE VAT Place of Supply Country for this voucher." },
         narration: { type: "string", description: "New narration / description for the voucher" },
         mode: { type: "string", enum: ["As Voucher", "Accounting Invoice"], description: "Tally's voucher entry mode (the 'Change Voucher Mode' choice in the voucher screen). 'Accounting Invoice' posts it as an invoice with plain ledger lines, the way invoice-mode Tax Invoices are entered — partyLedger is then required. 'As Voucher' posts the normal Dr/Cr voucher view and records that mode. Omit to post the normal voucher view without stamping a mode (right for Payment, Receipt, Contra). For Item Invoice (stock lines) use create_sales_invoice and its siblings instead." },
+        voucherCostCentre: { type: "string", description: "Tally's 'Cost Centre/Classes' box at the top of an invoice screen — needs mode 'Accounting Invoice'. Fills the box and, as Tally itself does, allocates this cost centre to every line whose ledger has cost centres applicable (a line's own costCentre wins). Use this rather than setting costCentre line by line when the whole invoice belongs to one cost centre." },
         partyLedger: { type: "string", description: "The customer or supplier ledger the invoice is raised on — required with mode 'Accounting Invoice', and must be one of this voucher's own ledger lines (it's placed first and marked as the party, as Tally does)." },
         debitLedger: { type: "string", description: "Ledger name to debit (simple 2-leg mode; omit if using 'entries')" },
         creditLedger: { type: "string", description: "Ledger name to credit (simple 2-leg mode; omit if using 'entries')" },
@@ -2886,7 +2900,11 @@ export const tools = [
               type: { type: "string", enum: ["debit", "credit"] },
               billName: { type: "string" },
               billType: { type: "string" },
-              costCentre: { type: "string" },
+              costCentre: {
+                type: "string",
+                description:
+                  "Cost centre for this line only. The ledger must have cost centres applicable. For an invoice's 'Cost Centre/Classes' box, use voucherCostCentre instead.",
+              },
               costCategory: { type: "string" },
               description: { type: "array", items: { type: "string" }, description: "Additional description lines for this ledger line, one array entry per line." },
             },
@@ -3095,9 +3113,8 @@ export const tools = [
       "safety check this tool would normally run (e.g. the voucher-type collision check on update_*/delete_voucher) " +
       "runs now, at preview time, so the preview already reflects any refusal. A preview expires after 15 minutes " +
       "and is single-use — call confirm_write with its previewId to actually post it, or just don't confirm it " +
-      "if it's wrong. Never touches Tally with a write of its own (a create_* preview makes no gateway call at " +
-      "all; an update_*/delete_* preview only makes the same read-only collision-check query that tool would " +
-      "normally make) — so unlike every other write tool, preview_write still works even when read-only mode is " +
+      "if it's wrong. Never touches Tally with a write of its own (a preview makes at most the same read-only " +
+      "lookups that tool would normally make first, such as the collision check or the cost centre check) — so unlike every other write tool, preview_write still works even when read-only mode is " +
       "on. confirm_write is the one that's actually blocked by read-only mode.",
     inputSchema: {
       type: "object",
@@ -3217,9 +3234,10 @@ function todayTallyDate(): string {
 function createLedgerXml(args: {
   name: string;
   parent: string;
-  openingBalance: number;
+  openingBalance?: number;
   oldName?: string;
   maintainBillWise?: boolean;
+  costCentresApplicable?: boolean;
   trn?: string;
   email?: string;
   website?: string;
@@ -3244,6 +3262,9 @@ function createLedgerXml(args: {
   const hasAddressFields = !!(args.address?.length || args.state || args.country || args.pincode || args.mailingName);
   return render("create-ledger.xml.njk", {
     ...args,
+    // Only a new ledger defaults to 0 — on an alter, sending 0 would wipe an
+    // opening balance the caller simply didn't mention.
+    openingBalance: args.openingBalance ?? (args.oldName ? undefined : 0),
     addressApplicableFrom: hasAddressFields
       ? args.addressApplicableFrom
         ? args.addressApplicableFrom.split("-").reverse().join("")
@@ -3393,6 +3414,89 @@ function applyVoucherMode<E extends { ledgerName: string }>(
   return { entryMode: mode, isAccountingInvoice: true, partyLedger, entries: ordered };
 }
 
+// Tally silently drops a cost centre posted on a ledger whose "Cost centres
+// are applicable" is No: the import reports success and the line comes back
+// with no cost centre (confirmed live on a real customer invoice). Refuse
+// before posting instead, naming the ledger and the way to turn it on.
+type CostCentreFlagCache = Map<string, Promise<boolean | undefined>>;
+
+async function ledgerAcceptsCostCentres(ledgerName: string): Promise<boolean | undefined> {
+  const xml = buildCollectionXml(
+    "Ledger",
+    [{ name: "NAME" }, { name: "COSTCENTRESAPPLICABLE", expression: 'if $IsCostCentresOn then "Yes" else "No"' }],
+    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${ledgerName.replace(/"/g, '""')}"` }]
+  );
+  const rows = extractRecords(await tallyRequest(xml)) as Record<string, unknown>[];
+  // An unknown ledger is left for Tally's own import error to report.
+  return rows.length === 0 ? undefined : String(rows[0].COSTCENTRESAPPLICABLE).trim() === "Yes";
+}
+
+// The invoice screen's "Cost Centre/Classes" box is its own voucher field
+// (COSTCENTRENAME + ISCOSTCENTRE), separate from the per-line allocations —
+// read back live from hand-entered invoices. Filling it by hand also makes
+// Tally allocate the cost centre to every line whose ledger allows one, and
+// an import doesn't, so that is reproduced here.
+async function applyVoucherCostCentre<
+  T extends { mode?: string; voucherCostCentre?: string; costCategory?: string; entries?: VoucherEntryInput[] }
+>(args: T & Parameters<typeof buildVoucherEntries>[0], cache: CostCentreFlagCache = new Map()): Promise<T> {
+  await assertCostCentresAccepted(args, cache);
+  const costCentre = args.voucherCostCentre;
+  if (!costCentre) return args;
+  if (args.mode !== "Accounting Invoice") {
+    throw new Error("voucherCostCentre only applies with mode 'Accounting Invoice' — use costCentre on the ledger lines instead.");
+  }
+  const known = extractRecords(
+    await tallyRequest(
+      buildCollectionXml("Cost Centre", [{ name: "NAME" }], [
+        { name: "FilterName", expression: `$$IsEqual:$Name:"${costCentre.replace(/"/g, '""')}"` },
+      ])
+    )
+  );
+  if (known.length === 0) throw new Error(`Cost centre '${costCentre}' was not found in Tally — check the name with get_cost_centres.`);
+  if (!args.entries?.length) {
+    throw new Error("voucherCostCentre needs the voucher's lines passed as 'entries'.");
+  }
+  const entries: VoucherEntryInput[] = [];
+  for (const e of args.entries) {
+    if (!cache.has(e.ledgerName)) cache.set(e.ledgerName, ledgerAcceptsCostCentres(e.ledgerName));
+    const accepts = await cache.get(e.ledgerName);
+    entries.push(e.costCentre || !accepts ? e : { ...e, costCentre, costCategory: e.costCategory ?? args.costCategory });
+  }
+  return { ...args, entries };
+}
+
+async function assertCostCentresAccepted(
+  args: {
+    debitLedger?: string;
+    creditLedger?: string;
+    debitCostCentre?: string;
+    creditCostCentre?: string;
+    entries?: VoucherEntryInput[];
+  },
+  cache: CostCentreFlagCache = new Map()
+): Promise<void> {
+  const lines = args.entries?.length
+    ? args.entries.map((e) => ({ ledger: e.ledgerName as string | undefined, costCentre: e.costCentre }))
+    : [
+        { ledger: args.debitLedger, costCentre: args.debitCostCentre },
+        { ledger: args.creditLedger, costCentre: args.creditCostCentre },
+      ];
+  const ledgers = [...new Set(lines.filter((l) => l.ledger && l.costCentre).map((l) => l.ledger!))];
+  const refused: string[] = [];
+  for (const ledger of ledgers) {
+    if (!cache.has(ledger)) cache.set(ledger, ledgerAcceptsCostCentres(ledger));
+    if ((await cache.get(ledger)) === false) refused.push(ledger);
+  }
+  if (refused.length > 0) {
+    throw new Error(
+      `Nothing was posted: ${refused.map((l) => `'${l}'`).join(", ")} ${refused.length > 1 ? "have" : "has"} ` +
+        `"Cost centres are applicable" set to No, so Tally would silently drop the cost centre. Ask the user ` +
+        `whether to turn it on (create_ledger with oldName and costCentresApplicable: true), then post again. ` +
+        `Don't move the cost centre to a different line just to get it accepted.`
+    );
+  }
+}
+
 type PartyDetails = {
   mailingName: string;
   address?: string[];
@@ -3468,6 +3572,7 @@ function createVoucherXml(args: {
   placeOfSupplyEmirate?: string;
   placeOfSupplyCountry?: string;
   mode?: string;
+  voucherCostCentre?: string;
   partyLedger?: string;
   partyDetails?: PartyDetails;
 }): string {
@@ -3475,6 +3580,7 @@ function createVoucherXml(args: {
   return render("create-voucher.xml.njk", {
     ...voucherMode,
     party: args.partyDetails,
+    voucherCostCentre: args.voucherCostCentre,
     buyerName: args.buyerName,
     voucherType: args.voucherType,
     tallyDate: args.date.split("-").reverse().join(""),
@@ -3526,6 +3632,7 @@ type VoucherBatchItem = {
   placeOfSupplyEmirate?: string;
   placeOfSupplyCountry?: string;
   mode?: string;
+  voucherCostCentre?: string;
   partyLedger?: string;
   partyDetails?: PartyDetails;
 };
@@ -3551,6 +3658,7 @@ function buildVoucherBatchEntry(v: VoucherBatchItem) {
     ...applyVoucherMode(buildVoucherEntries(v), v.mode, v.partyLedger),
     party: v.partyDetails,
     buyerName: v.buyerName,
+    voucherCostCentre: v.voucherCostCentre,
     voucherType: v.voucherType,
     tallyDate: v.date.split("-").reverse().join(""),
     voucherNumber: v.voucherNumber,
@@ -4731,6 +4839,7 @@ function updateVoucherXml(args: {
   placeOfSupplyEmirate?: string;
   placeOfSupplyCountry?: string;
   mode?: string;
+  voucherCostCentre?: string;
   partyLedger?: string;
   partyDetails?: PartyDetails;
 }): string {
@@ -4738,6 +4847,7 @@ function updateVoucherXml(args: {
   return render("update-voucher.xml.njk", {
     ...voucherMode,
     party: args.partyDetails,
+    voucherCostCentre: args.voucherCostCentre,
     buyerName: args.buyerName,
     voucherType: args.voucherType,
     voucherNumber: args.voucherNumber,
@@ -4883,6 +4993,7 @@ async function verifyLedgerWrite(name: string): Promise<string | null> {
       { name: "OPENINGBALANCE", datatype: "amount" },
       { name: "CLOSINGBALANCE", datatype: "amount" },
       { name: "ISBILLWISEON", datatype: "boolean" },
+      { name: "COSTCENTRESAPPLICABLE", expression: 'if $IsCostCentresOn then "Yes" else "No"' },
       { name: "VATTINNUMBER" },
       { name: "EMAIL" },
       { name: "WEBSITE" },
@@ -5209,12 +5320,12 @@ async function buildWriteXml(toolName: string, args: Record<string, unknown>): P
   switch (toolName) {
     case "create_ledger": {
       const {
-        name: ledgerName, oldName, parent, openingBalance, maintainBillWise, trn, email, website, phone,
+        name: ledgerName, oldName, parent, openingBalance, maintainBillWise, costCentresApplicable, trn, email, website, phone,
         mobile, contactPerson, gstin, pan, gstRegistrationType, gstTypeOfSupply, vatDealerType, billCreditPeriod,
         creditLimit, address, state, country, pincode, mailingName, addressApplicableFrom, extraFields,
       } = a;
       return createLedgerXml({
-        name: ledgerName, parent, openingBalance: openingBalance ?? 0, oldName, maintainBillWise, trn, email,
+        name: ledgerName, parent, openingBalance, oldName, maintainBillWise, costCentresApplicable, trn, email,
         website, phone, mobile, contactPerson, gstin, pan, gstRegistrationType, gstTypeOfSupply, vatDealerType,
         billCreditPeriod, creditLimit, address, state, country, pincode, mailingName, addressApplicableFrom, extraFields,
       });
@@ -5222,7 +5333,7 @@ async function buildWriteXml(toolName: string, args: Record<string, unknown>): P
     case "delete_master":
       return deleteMasterXml(String(a.collection).toUpperCase(), a.names);
     case "create_voucher":
-      return createVoucherXml({ ...a, partyDetails: await resolvePartyDetails(a.mode, a.partyLedger) });
+      return createVoucherXml({ ...(await applyVoucherCostCentre(a)), partyDetails: await resolvePartyDetails(a.mode, a.partyLedger) });
     case "create_sales_invoice":
       return createSalesInvoiceXml(a);
     case "update_sales_invoice":
@@ -5339,7 +5450,7 @@ async function buildWriteXml(toolName: string, args: Record<string, unknown>): P
       return setBillOfMaterialsXml(a);
     case "update_voucher":
       await assertVoucherUnambiguous(a.voucherType, a.voucherNumber, a.date);
-      return updateVoucherXml({ ...a, partyDetails: await resolvePartyDetails(a.mode, a.partyLedger) });
+      return updateVoucherXml({ ...(await applyVoucherCostCentre(a)), partyDetails: await resolvePartyDetails(a.mode, a.partyLedger) });
     case "delete_voucher":
       await assertVoucherUnambiguous(a.voucherType, a.voucherNumber, a.date);
       return deleteVoucherXml(a.voucherType, a.voucherNumber, a.date);
@@ -5387,6 +5498,7 @@ export async function handleTool(
         { name: "GSTTYPEOFSUPPLY", expression: 'if $$IsEmpty:$GSTTypeOfSupply then "" else $GSTTypeOfSupply' },
         { name: "VATDEALERTYPE", expression: 'if $$IsEmpty:$VATDealerType then "" else $VATDealerType' },
         { name: "CONTACTPERSON", expression: 'if $$IsEmpty:$LedgerContact then "" else $LedgerContact' },
+        { name: "COSTCENTRESAPPLICABLE", expression: 'if $IsCostCentresOn then "Yes" else "No"' },
       ]);
       const result = await tallyRequest(xml);
       if (!query) {
@@ -5841,6 +5953,7 @@ export async function handleTool(
         parent,
         openingBalance,
         maintainBillWise,
+        costCentresApplicable,
         trn,
         email,
         website,
@@ -5867,6 +5980,7 @@ export async function handleTool(
         parent: string;
         openingBalance?: number;
         maintainBillWise?: boolean;
+        costCentresApplicable?: boolean;
         trn?: string;
         email?: string;
         website?: string;
@@ -5891,9 +6005,10 @@ export async function handleTool(
       const xml = createLedgerXml({
         name: ledgerName,
         parent,
-        openingBalance: openingBalance ?? 0,
+        openingBalance,
         oldName,
         maintainBillWise,
+        costCentresApplicable,
         trn,
         email,
         website,
@@ -6006,10 +6121,11 @@ export async function handleTool(
         placeOfSupplyEmirate?: string;
         placeOfSupplyCountry?: string;
         mode?: string;
+        voucherCostCentre?: string;
         partyLedger?: string;
       };
       const xml = createVoucherXml({
-        ...voucherArgs,
+        ...(await applyVoucherCostCentre(voucherArgs)),
         partyDetails: await resolvePartyDetails(voucherArgs.mode, voucherArgs.partyLedger),
       });
       const result = await tallyRequest(xml);
@@ -6030,8 +6146,10 @@ export async function handleTool(
       const invalid: { item: VoucherBatchItem; reason: string }[] = [];
       // Each Accounting Invoice party is looked up once, however many vouchers use it.
       const partyCache = new Map<string, Promise<PartyDetails | undefined>>();
+      const costCentreCache: CostCentreFlagCache = new Map();
       for (const item of vouchers) {
         try {
+          const shaped = await applyVoucherCostCentre(item, costCentreCache);
           let partyDetails: PartyDetails | undefined;
           if (item.mode === "Accounting Invoice" && item.partyLedger) {
             if (!partyCache.has(item.partyLedger)) {
@@ -6039,7 +6157,7 @@ export async function handleTool(
             }
             partyDetails = await partyCache.get(item.partyLedger)!;
           }
-          valid.push({ item, entry: buildVoucherBatchEntry({ ...item, partyDetails }) });
+          valid.push({ item, entry: buildVoucherBatchEntry({ ...shaped, partyDetails }) });
         } catch (err) {
           invalid.push({ item, reason: err instanceof Error ? err.message : String(err) });
         }
@@ -6578,11 +6696,12 @@ export async function handleTool(
         placeOfSupplyEmirate?: string;
         placeOfSupplyCountry?: string;
         mode?: string;
+        voucherCostCentre?: string;
         partyLedger?: string;
       };
       await assertVoucherUnambiguous(voucherArgs.voucherType, voucherArgs.voucherNumber, voucherArgs.date);
       const xml = updateVoucherXml({
-        ...voucherArgs,
+        ...(await applyVoucherCostCentre(voucherArgs)),
         partyDetails: await resolvePartyDetails(voucherArgs.mode, voucherArgs.partyLedger),
       });
       const result = await tallyRequest(xml);
