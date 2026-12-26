@@ -12,7 +12,7 @@
             <VOUCHERTYPENAME>Physical Stock</VOUCHERTYPENAME>
             <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
             <DIFFACTUALQTY>Yes</DIFFACTUALQTY>
-            <NARRATION>{{ narration }}</NARRATION>
+            {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             {% for item in items %}<ALLINVENTORYENTRIES.LIST>
               <STOCKITEMNAME>{{ item.stockItem }}</STOCKITEMNAME>
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>

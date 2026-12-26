@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { tallyRequest, buildCollectionXml, TallyConnectionError, TALLY_URL, CollectionField } from "./tally.js";
+import { tallyRequest, tallyRequestText, parseTallyResponse, buildCollectionXml, TallyConnectionError, TALLY_URL, CollectionField } from "./tally.js";
 import { cleanTallyResult, extractRecords } from "./clean.js";
 import { render } from "./templates.js";
 import { syncAll, syncVouchers, syncVoucherItems, syncVoucherLedgerEntries, runSql, cacheProfitAndLoss, cacheStockSummary, cacheBalanceSheet, cacheTrialBalance, cacheVatSummary, cacheGstSummary, clearCache, setKnownCompany } from "./db.js";
 import { readAuditLog, summarizeAuditLog, auditLogPath } from "./audit.js";
 import { getPermissionStatus } from "./permissions.js";
 import { normalizeDateArgs } from "./dates.js";
+import { childText, unescapeXml, keepVoucherDetails, keepDatedVersions } from "./preserve.js";
+import { precheckWrite, missingMasters } from "./precheck.js";
 
 export const tools = [
   {
@@ -2835,7 +2837,10 @@ export const tools = [
   {
     name: "update_voucher",
     description:
-      "Update an existing voucher in TallyPrime, replacing its ledger entries and narration. " +
+      "Update an existing voucher in TallyPrime. Anything not passed stays as it is: narration, reference, buyer " +
+      "details, and each line's cost centre, bill reference, description and cheque details (pass \"\" or [] to remove " +
+      "one). To change only the narration or another header detail, leave the lines out entirely; if lines are passed, " +
+      "pass all of them. " +
       "The voucher is matched by type + date + voucher number, so that combination must be unique " +
       "and must exactly match an existing voucher (use get_ledger_vouchers or get_vouchers first to confirm it). " +
       "Either pass debitLedger/creditLedger/amount for a simple 2-leg voucher, or pass 'entries' for 3+ lines, " +
@@ -2878,8 +2883,7 @@ export const tools = [
           items: { type: "string" },
           description:
             "Additional description lines for the debit leg (Tally's 'Additional Descriptions for Ledgers'), one array " +
-            "entry per line. This update replaces the voucher's ledger lines, so pass the existing descriptions again if " +
-            "they should be kept — omitting them here removes them.",
+            "entry per line. Omit to keep the existing ones, or pass [] to remove them.",
         },
         creditDescription: { type: "array", items: { type: "string" }, description: "Same as debitDescription, for the credit leg." },
         costCategory: {
@@ -3000,7 +3004,7 @@ export const tools = [
     name: "sync_voucher_ledger_entries_to_sql",
     description:
       "Pull voucher LEDGER LINES (which ledger each voucher posted to, the amount, cost centre, and bill " +
-      "allocation — one row per ledger line per bill allocation) for one date range into this session's SQL " +
+      "allocation — one row per ledger line; several bills on one line are joined with ' + ') for one date range into this session's SQL " +
       "cache. This is the piece get_vouchers/sync_vouchers_to_sql can't give you — those return only each " +
       "voucher's single overall total, not which ledgers it actually posted to and for how much. Use this " +
       "whenever a ledger's balance needs to be broken down by the vouchers that make it up — e.g. a combined " +
@@ -3424,11 +3428,65 @@ async function ledgerAcceptsCostCentres(ledgerName: string): Promise<boolean | u
   const xml = buildCollectionXml(
     "Ledger",
     [{ name: "NAME" }, { name: "COSTCENTRESAPPLICABLE", expression: 'if $IsCostCentresOn then "Yes" else "No"' }],
-    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${ledgerName.replace(/"/g, '""')}"` }]
+    [{ name: "FilterName", expression: `$Name = "${ledgerName.replace(/"/g, '""')}"` }]
   );
   const rows = extractRecords(await tallyRequest(xml)) as Record<string, unknown>[];
   // An unknown ledger is left for Tally's own import error to report.
   return rows.length === 0 ? undefined : String(rows[0].COSTCENTRESAPPLICABLE).trim() === "Yes";
+}
+
+function hasVoucherLines(args: { entries?: unknown[]; debitLedger?: string; creditLedger?: string; amount?: number }): boolean {
+  return !!args.entries?.length || !!args.debitLedger || !!args.creditLedger || args.amount !== undefined;
+}
+
+// The inside of one <VOUCHER> element exactly as Tally exports it. Always
+// scoped to a single date and number — a wide export can hang the gateway.
+async function fetchVoucherXml(voucherType: string, voucherNumber: string, date: string): Promise<string> {
+  const text = await tallyRequestText(
+    render("voucher-full.xml.njk", {
+      tallyDate: date.split("-").reverse().join(""),
+      filter: `$$IsEqual:$VoucherNumber:"${voucherNumber.replace(/"/g, '""')}" AND $$IsEqual:$VoucherTypeName:"${voucherType.replace(/"/g, '""')}"`,
+    })
+  );
+  parseTallyResponse(text);
+  const found = [...text.matchAll(/<VOUCHER [^>]*>([^]*?)<\/VOUCHER>/g)];
+  if (found.length !== 1) {
+    throw new Error(
+      `Nothing was changed: expected one ${voucherType} #${voucherNumber} on ${date} in Tally but found ${found.length}, so its existing details can't be kept safely.`
+    );
+  }
+  return found[0][1];
+}
+
+async function fetchMasterXml(type: "Ledger" | "Stock Item", name: string): Promise<string> {
+  const text = await tallyRequestText(
+    render("master-full.xml.njk", { type, filter: `$Name = "${name.replace(/"/g, '""')}"` })
+  );
+  parseTallyResponse(text);
+  const tag = type.replace(" ", "").toUpperCase();
+  return text.match(new RegExp(`<${tag} NAME=[^>]*>([^]*?)</${tag}>`))?.[1] ?? "";
+}
+
+// An edit that doesn't mention the invoice mode or party keeps the ones the
+// voucher has, and party details changed on that voucher (a different buyer
+// name, address or TRN) aren't overwritten with the ledger's own.
+async function prepareVoucherUpdate<T extends Parameters<typeof updateVoucherXml>[0]>(input: T): Promise<T> {
+  const args = { ...input };
+  if (!hasVoucherLines(args)) {
+    if (args.voucherCostCentre || args.mode || args.partyLedger) {
+      throw new Error("mode, partyLedger and voucherCostCentre need the voucher's lines passed as well, as 'entries'.");
+    }
+    return args;
+  }
+  const existing = await fetchVoucherXml(args.voucherType, args.voucherNumber, args.date);
+  const existingParty = childText(existing, "PARTYLEDGERNAME");
+  if (!args.mode && childText(existing, "VCHENTRYMODE") === "Accounting Invoice") {
+    args.mode = "Accounting Invoice";
+    args.partyLedger = args.partyLedger ?? existingParty;
+  }
+  const keepParty = args.partyLedger === existingParty && childText(existing, "PARTYMAILINGNAME") !== "";
+  const shaped = await applyVoucherCostCentre(args);
+  return { ...shaped, partyDetails: keepParty ? undefined : await resolvePartyDetails(args.mode, args.partyLedger) };
 }
 
 // The invoice screen's "Cost Centre/Classes" box is its own voucher field
@@ -3448,7 +3506,7 @@ async function applyVoucherCostCentre<
   const known = extractRecords(
     await tallyRequest(
       buildCollectionXml("Cost Centre", [{ name: "NAME" }], [
-        { name: "FilterName", expression: `$$IsEqual:$Name:"${costCentre.replace(/"/g, '""')}"` },
+        { name: "FilterName", expression: `$Name = "${costCentre.replace(/"/g, '""')}"` },
       ])
     )
   );
@@ -3525,7 +3583,7 @@ async function resolvePartyDetails(mode: string | undefined, partyLedger: string
       { name: "VATDEALERTYPE", expression: 'if $$IsEmpty:$VATDealerType then "" else $VATDealerType' },
       { name: "TRN", expression: 'if $$IsEmpty:$VATTINNumber then "" else $VATTINNumber' },
     ],
-    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${partyLedger.replace(/"/g, '""')}"` }]
+    [{ name: "FilterName", expression: `$Name = "${partyLedger.replace(/"/g, '""')}"` }]
   );
   const rows = extractRecords(await tallyRequest(xml)) as Record<string, unknown>[];
   if (rows.length === 0) {
@@ -3843,7 +3901,7 @@ async function updateDeliveryNoteXml(
   return render("update-delivery-note.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     partyAmount,
@@ -3898,7 +3956,7 @@ async function updateReceiptNoteXml(
   return render("update-receipt-note.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     partyAmount,
@@ -3940,7 +3998,7 @@ async function updateSalesOrderXml(
   return render("update-sales-order.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items: items.map((item, i) => ({ ...item, dueDate: toTallyActionDate(args.items[i].dueDate) })),
     partyAmount,
@@ -3975,7 +4033,7 @@ async function updateSalesQuotationXml(
   return render("update-sales-quotation.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items: items.map((item, i) => ({ ...item, dueDate: toTallyActionDate(args.items[i].dueDate) })),
     partyAmount,
@@ -4079,7 +4137,7 @@ async function updateJobWorkInOrderXml(
   return render("update-job-work-in-order.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     totalAmount: items.reduce((s, i) => s + i.amount, 0),
@@ -4097,7 +4155,7 @@ async function updateJobWorkOutOrderXml(
   return render("update-job-work-out-order.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     totalAmount: items.reduce((s, i) => s + i.amount, 0),
@@ -4132,7 +4190,7 @@ async function updatePurchaseOrderXml(
   return render("update-purchase-order.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items: items.map((item, i) => ({ ...item, dueDate: toTallyActionDate(args.items[i].dueDate) })),
     partyAmount,
@@ -4171,7 +4229,7 @@ async function updateStockJournalXml(
   return render("update-stock-journal.xml.njk", {
     tallyDate: date.split("-").reverse().join(""),
     voucherNumber,
-    narration: narration ?? "",
+    narration: narration,
     sources: await computeStockJournalLines(sources),
     destinations: await computeStockJournalLines(destinations),
     additionalCosts: computeAdditionalCosts(additionalCosts),
@@ -4234,7 +4292,7 @@ async function updateMaterialInXml(
   return render("update-material-in.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items: computedItems,
     totalAmount: computedItems.reduce((s, i) => s + i.amount, 0),
@@ -4246,7 +4304,7 @@ async function updateMaterialOutXml(args: Parameters<typeof updateMaterialInXml>
   return render("update-material-out.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items: computedItems,
     totalAmount: computedItems.reduce((s, i) => s + i.amount, 0),
@@ -4282,7 +4340,7 @@ async function updateRejectionsInXml(
   return render("update-rejections-in.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     items: await computeMaterialMoveItems(args.items),
   });
 }
@@ -4291,7 +4349,7 @@ async function updateRejectionsOutXml(args: Parameters<typeof updateRejectionsIn
   return render("update-rejections-out.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     items: await computeMaterialMoveItems(args.items),
   });
 }
@@ -4326,7 +4384,7 @@ async function updatePhysicalStockXml(
   return render("update-physical-stock.xml.njk", {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     items: resolvedItems.map((item) => ({ ...item, batchName: item.batchName ?? "Primary Batch" })),
   });
 }
@@ -4574,7 +4632,7 @@ async function updateSalesInvoiceXml(
     voucherType: args.voucherType ?? "Sales",
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     partyAmount,
@@ -4600,7 +4658,7 @@ async function updatePurchaseInvoiceXml(
     voucherType: args.voucherType ?? "Purchase",
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     partyAmount,
@@ -4626,7 +4684,7 @@ async function updateCreditNoteXml(
     voucherType: args.voucherType ?? "Credit Note",
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     partyAmount,
@@ -4652,7 +4710,7 @@ async function updateDebitNoteXml(
     voucherType: args.voucherType ?? "Debit Note",
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
-    narration: args.narration ?? "",
+    narration: args.narration,
     partyLedger: args.partyLedger,
     items,
     partyAmount,
@@ -4843,7 +4901,9 @@ function updateVoucherXml(args: {
   partyLedger?: string;
   partyDetails?: PartyDetails;
 }): string {
-  const voucherMode = applyVoucherMode(buildVoucherEntries(args), args.mode, args.partyLedger);
+  const voucherMode = hasVoucherLines(args)
+    ? applyVoucherMode(buildVoucherEntries(args), args.mode, args.partyLedger)
+    : { entries: [] };
   return render("update-voucher.xml.njk", {
     ...voucherMode,
     party: args.partyDetails,
@@ -4854,7 +4914,7 @@ function updateVoucherXml(args: {
     reference: args.reference,
     referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
     tallyDate: args.date.split("-").reverse().join(""),
-    narration: args.narration ?? "",
+    narration: args.narration,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
     buyerCountry: args.buyerCountry,
@@ -4984,6 +5044,50 @@ async function assertVoucherUnambiguous(voucherType: string, voucherNumber: stri
 // Every field these read back is one create_ledger actually sends (see
 // create-ledger.xml.njk) — the point is a 1:1 comparison against what was
 // written, not just a spot-check of name/balance.
+// Tally reports an "opening balance" as at the start of whatever period is on
+// screen, so mid-year it differs from the opening actually stored on the
+// master. Reads it as at the start of the books instead.
+async function booksStartDate(): Promise<string> {
+  const rows = extractRecords(
+    await tallyRequest(
+      buildCollectionXml(
+        "Company",
+        [{ name: "BOOKSFROM", datatype: "date" }],
+        [{ name: "OnlyCurrent", expression: "$$IsEqual:$Name:##SVCurrentCompany" }]
+      )
+    )
+  ) as { BOOKSFROM?: unknown }[];
+  return String(rows[0]?.BOOKSFROM ?? "").trim();
+}
+
+async function storedOpening(type: "Ledger" | "Stock Item", name: string): Promise<unknown> {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(await booksStartDate());
+  if (!iso) throw new Error("no books start date");
+  const day = toTallyActionDate(`${iso[3]}-${iso[2]}-${iso[1]}`);
+  const rows = extractRecords(
+    await tallyRequest(
+      buildCollectionXml(
+        type,
+        [{ name: "OPENINGBALANCE", datatype: type === "Ledger" ? "amount" : "quantity" }],
+        [{ name: "FilterName", expression: `$Name = "${name.replace(/"/g, '""')}"` }],
+        { fromDate: day, toDate: day }
+      )
+    )
+  ) as { OPENINGBALANCE?: unknown }[];
+  if (rows.length === 0) throw new Error("not found");
+  return rows[0].OPENINGBALANCE;
+}
+
+// Swaps in the stored opening, or says plainly which one is being shown.
+async function withStoredOpening(type: "Ledger" | "Stock Item", name: string, row: Record<string, unknown>) {
+  try {
+    return { ...row, OPENINGBALANCE: await storedOpening(type, name) };
+  } catch {
+    const { OPENINGBALANCE, ...rest } = row;
+    return { ...rest, OPENING_FOR_CURRENT_PERIOD: OPENINGBALANCE };
+  }
+}
+
 async function verifyLedgerWrite(name: string): Promise<string | null> {
   const xml = buildCollectionXml(
     "Ledger",
@@ -5013,18 +5117,18 @@ async function verifyLedgerWrite(name: string): Promise<string | null> {
       { name: "COUNTRY", expression: "$CountryName" },
       { name: "PINCODE" },
     ],
-    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${name}"` }]
+    [{ name: "FilterName", expression: `$Name = "${name.replace(/"/g, '""')}"` }]
   );
   const rows = extractRecords(await tallyRequest(xml)) as Record<string, unknown>[];
   if (rows.length === 0) return `not found in Tally under "${name}" after the write — re-check the name.`;
-  return JSON.stringify(rows[0]);
+  return JSON.stringify(await withStoredOpening("Ledger", name, rows[0]));
 }
 
 async function verifyMasterWrite(collectionType: string, name: string, extraFields: CollectionField[] = []): Promise<string | null> {
   const xml = buildCollectionXml(
     collectionType,
     [{ name: "NAME" }, { name: "PARENT" }, ...extraFields],
-    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${name}"` }]
+    [{ name: "FilterName", expression: `$Name = "${name.replace(/"/g, '""')}"` }]
   );
   const rows = extractRecords(await tallyRequest(xml)) as Record<string, unknown>[];
   if (rows.length === 0) return `not found in Tally under "${name}" after the write — re-check the name.`;
@@ -5109,14 +5213,17 @@ async function verifyStockItemWrite(name: string): Promise<string | null> {
       { name: "RATEOFVAT", datatype: "rate" },
       { name: "IGNORENEGATIVESTOCK" },
     ],
-    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${name}"` }]
+    [{ name: "FilterName", expression: `$Name = "${name.replace(/"/g, '""')}"` }]
   );
   const [rows, gstDetails] = await Promise.all([
     tallyRequest(xml).then((r) => extractRecords(r) as Record<string, unknown>[]),
-    fetchStockItemGstDetails(`$$IsEqual:$Name:"${name}"`),
+    fetchStockItemGstDetails(`$Name = "${name.replace(/"/g, '""')}"`),
   ]);
   if (rows.length === 0) return `not found in Tally under "${name}" after the write — re-check the name.`;
-  return JSON.stringify({ ...rows[0], GSTDETAILS: gstDetails.get(name) ?? null });
+  return JSON.stringify({
+    ...(await withStoredOpening("Stock Item", name, rows[0])),
+    GSTDETAILS: gstDetails.get(name) ?? null,
+  });
 }
 
 // delete_master takes Tally's XML tag name for the master type (e.g.
@@ -5141,7 +5248,7 @@ async function verifyAbsence(collectionType: string, name: string): Promise<stri
   const xml = buildCollectionXml(
     collectionType,
     [{ name: "NAME" }],
-    [{ name: "FilterName", expression: `$$IsEqual:$Name:"${name}"` }]
+    [{ name: "FilterName", expression: `$Name = "${name.replace(/"/g, '""')}"` }]
   );
   const rows = extractRecords(await tallyRequest(xml)) as Record<string, unknown>[];
   return rows.length === 0 ? `confirmed removed — "${name}" no longer exists.` : `still present — delete may not have taken effect.`;
@@ -5229,6 +5336,16 @@ async function checkImportResult(result: unknown, verify?: () => Promise<string 
     );
   }
 
+  const saved = ["CREATED", "ALTERED", "DELETED", "COMBINED"].map((k) => node?.[k]).filter((v) => v !== undefined);
+  if (saved.length > 0 && saved.every((v) => Number(v) === 0)) {
+    return (
+      `Failed: nothing was saved. Tally accepted the request but did not create, change or delete anything.` +
+      (lineError ? ` ${lineError}` : "") +
+      ` Common causes: the voucher number is already used, the thing being edited or deleted doesn't exist, or a name ` +
+      `in it isn't in Tally. Tally may have kept a copy under Import Exceptions — it should be deleted there, not accepted. Raw response: ${JSON.stringify(cleaned)}`
+    );
+  }
+
   let verifiedLine = "";
   if (verify) {
     try {
@@ -5261,9 +5378,173 @@ async function checkImportResult(result: unknown, verify?: () => Promise<string 
 // in this connector — gone on restart, which is fine for a single-user setup.
 // ---------------------------------------------------------------------------
 
-type PendingWrite = { toolName: string; description: string; xml: string; expiresAt: number };
+type PendingWrite = {
+  toolName: string;
+  args: Record<string, unknown>;
+  company: string;
+  description: string;
+  xml: string;
+  expiresAt: number;
+};
 const pendingWrites = new Map<string, PendingWrite>();
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
+
+async function currentCompany(): Promise<string> {
+  const rows = extractRecords(
+    await tallyRequest(
+      buildCollectionXml("Company", [{ name: "NAME" }], [{ name: "OnlyCurrent", expression: "$$IsEqual:$Name:##SVCurrentCompany" }])
+    )
+  ) as { NAME?: unknown }[];
+  const name = String(rows[0]?.NAME ?? "").trim();
+  if (!name) throw new Error("Could not tell which company is open in Tally — check with get_health_check.");
+  return name;
+}
+
+async function verifyConfirmedWrite({ toolName, args, xml }: PendingWrite): Promise<string | null> {
+  const a = args as any;
+  if (toolName === "create_ledger") return verifyLedgerWrite(a.name);
+  if (toolName === "create_stock_item" || toolName === "update_stock_item") return verifyStockItemWrite(a.name);
+  if (toolName === "delete_voucher") return verifyVoucherAbsent(a.voucherType, a.voucherNumber, a.date);
+  const type = /<VOUCHER [^>]*VCHTYPE="([^"]*)"/.exec(xml)?.[1];
+  if (!type || !a.date) return null;
+  return verifyVoucherWrite(unescapeXml(type), a.voucherNumber, a.date);
+}
+
+const CREATES_MASTER: Record<string, string> = {
+  create_ledger: "Ledger",
+  create_group: "Group",
+  create_stock_item: "Stock Item",
+  create_stock_group: "Stock Group",
+  create_unit: "Unit",
+  create_godown: "Godown",
+  create_cost_category: "Cost Category",
+  create_cost_centre: "Cost Centre",
+  create_voucher_type: "Voucher Type",
+};
+
+// The name as Tally has it, or undefined.
+async function masterExists(type: string, name: string): Promise<string | undefined> {
+  const rows = extractRecords(
+    await tallyRequest(
+      buildCollectionXml(type, [{ name: "NAME" }], [{ name: "FilterName", expression: `$Name = "${name.trim().replace(/"/g, '""')}"` }])
+    )
+  ) as { NAME?: unknown }[];
+  return rows.length > 0 ? String(rows[0].NAME) : undefined;
+}
+
+// Checks made before any write goes out, direct or previewed.
+async function guardWrite(toolName: string, args: Record<string, unknown>): Promise<void> {
+  const a = args as any;
+  // Tally treats "create" on a name it already has as an overwrite and reports
+  // success — confirmed live, a ledger's opening balance went from -500 to 0.
+  const type = CREATES_MASTER[toolName];
+  const name = toolName === "create_unit" ? a.symbol : a.name;
+  // ...and an edit of a name it doesn't have as a new master (also confirmed live).
+  const edits = toolName === "update_stock_item" ? "Stock Item" : type && a.oldName ? type : undefined;
+  if (edits) {
+    const target = String(toolName === "update_stock_item" ? a.name : a.oldName);
+    if (!(await masterExists(edits, target))) {
+      throw new Error(`Nothing was saved: ${edits} '${target}' was not found in Tally — check the exact name. Nothing was created in its place.`);
+    }
+  }
+  if (type && name && !(a.oldName && String(a.oldName).trim().toLowerCase() === String(name).trim().toLowerCase())) {
+    const existing = await masterExists(type, String(name));
+    if (existing) {
+      const how =
+        toolName === "create_stock_item" ? " To change it, use update_stock_item."
+        : ["create_ledger", "create_group", "create_voucher_type"].includes(toolName) ? " To change it, pass its exact name as oldName."
+        : "";
+      throw new Error(
+        `Nothing was saved: ${type} '${existing}' already exists in Tally, and creating it again would overwrite it ` +
+          `(including any opening balance).${how}`
+      );
+    }
+  }
+  if (toolName === "delete_stock_item" || toolName === "delete_master") {
+    const kind = toolName === "delete_stock_item" ? "Stock Item" : MASTER_COLLECTION_TYPES[String(a.collection).toUpperCase().replace(/\s+/g, "")];
+    const missing = kind ? await missingMasters(kind, toolName === "delete_stock_item" ? [a.name] : a.names) : [];
+    if (missing.length > 0) {
+      throw new Error(`Nothing was deleted: ${kind} ${missing.map((n) => `'${n}'`).join(", ")} was not found in Tally — check the exact name.`);
+    }
+  }
+  await assertBillWise(toolName, a);
+}
+
+// A bill reference on a ledger with bill-wise details off is dropped by Tally
+// without a word (confirmed live), so the invoice never shows as outstanding.
+async function assertBillWise(toolName: string, a: any): Promise<void> {
+  if (!/voucher|invoice|note/.test(toolName) || /^delete_|_type$|batch$/.test(toolName)) return;
+  const ledgers = new Set<string>();
+  for (const e of a.entries ?? []) if (e.billName) ledgers.add(e.ledgerName);
+  if (!a.entries?.length) {
+    if (a.debitBillName && a.debitLedger) ledgers.add(a.debitLedger);
+    if (a.creditBillName && a.creditLedger) ledgers.add(a.creditLedger);
+  }
+  if (a.billName && a.partyLedger) ledgers.add(a.partyLedger);
+  for (const ledger of ledgers) {
+    const rows = extractRecords(
+      await tallyRequest(
+        buildCollectionXml(
+          "Ledger",
+          [{ name: "NAME" }, { name: "BILLWISE", expression: 'if $IsBillWiseOn then "Yes" else "No"' }],
+          [{ name: "FilterName", expression: `$Name = "${ledger.replace(/"/g, '""')}"` }]
+        )
+      )
+    ) as { BILLWISE?: unknown }[];
+    if (rows.length > 0 && String(rows[0].BILLWISE).trim() === "No") {
+      throw new Error(
+        `Nothing was posted: '${ledger}' has bill-by-bill balances turned off, so Tally would silently drop the bill ` +
+          `reference. Ask the user whether to turn it on (create_ledger with oldName and maintainBillWise: true), or post ` +
+          `without a bill reference.`
+      );
+    }
+  }
+}
+
+// The last step before any write is sent (or previewed).
+async function finalizeWriteXml(toolName: string, args: Record<string, unknown>, xml: string): Promise<string> {
+  const ready = await keepUnmentioned(toolName, args, xml);
+  await precheckWrite(ready, await booksStartDate());
+  return ready;
+}
+
+// Puts back what an edit didn't mention, from the voucher/master as it is now.
+async function keepUnmentioned(toolName: string, args: Record<string, unknown>, xml: string): Promise<string> {
+  const a = args as any;
+  if (toolName === "create_ledger" && a.oldName && xml.includes("<LEDMAILINGDETAILS.LIST>")) {
+    return keepDatedVersions(xml, await fetchMasterXml("Ledger", a.oldName), "LEDMAILINGDETAILS.LIST", !!a.addressApplicableFrom);
+  }
+  if (toolName === "update_stock_item" && xml.includes("<GSTDETAILS.LIST>")) {
+    return keepDatedVersions(xml, await fetchMasterXml("Stock Item", a.name), "GSTDETAILS.LIST", !!a.gstDetailsApplicableFrom);
+  }
+  if (!toolName.startsWith("update_") || !/(LEDGERENTRIES|INVENTORYENTRIES(IN|OUT)?)\.LIST>/.test(xml)) return xml;
+  const type = /<VOUCHER [^>]*VCHTYPE="([^"]*)"/.exec(xml)?.[1];
+  if (!type) return xml;
+  const cleared = new Set<string>();
+  const note = (name: unknown, key: string, value: unknown) => {
+    if (name && (value === "" || (Array.isArray(value) && value.length === 0))) cleared.add(`${String(name).toLowerCase()}|${key}`);
+  };
+  for (const e of a.entries ?? []) {
+    note(e.ledgerName, "costCentre", e.costCentre);
+    note(e.ledgerName, "billName", e.billName);
+    note(e.ledgerName, "description", e.description);
+  }
+  for (const side of ["debit", "credit"]) {
+    note(a[`${side}Ledger`], "costCentre", a[`${side}CostCentre`]);
+    note(a[`${side}Ledger`], "description", a[`${side}Description`]);
+  }
+  note(a.partyLedger, "billName", a.billName);
+  for (const i of a.items ?? []) note(i.stockItem, "description", i.description);
+  const given = JSON.stringify(args);
+  const schema = JSON.stringify(tools.find((t) => t.name === toolName)?.inputSchema ?? {});
+  return keepVoucherDetails(xml, await fetchVoucherXml(unescapeXml(type), String(a.voucherNumber), a.date), {
+    cleared,
+    canSetDiscount: schema.includes('"discountPercent"'),
+    discountGiven: given.includes('"discountPercent"'),
+    batchGiven: given.includes('"batchName"'),
+    isItemTool: toolName !== "update_voucher",
+  });
+}
 
 function prunePendingWrites(): void {
   const now = Date.now();
@@ -5450,7 +5731,7 @@ async function buildWriteXml(toolName: string, args: Record<string, unknown>): P
       return setBillOfMaterialsXml(a);
     case "update_voucher":
       await assertVoucherUnambiguous(a.voucherType, a.voucherNumber, a.date);
-      return updateVoucherXml({ ...(await applyVoucherCostCentre(a)), partyDetails: await resolvePartyDetails(a.mode, a.partyLedger) });
+      return updateVoucherXml(await prepareVoucherUpdate(a));
     case "delete_voucher":
       await assertVoucherUnambiguous(a.voucherType, a.voucherNumber, a.date);
       return deleteVoucherXml(a.voucherType, a.voucherNumber, a.date);
@@ -5479,6 +5760,7 @@ export async function handleTool(
       };
     }
   }
+  if (/^(create|update|delete)_/.test(name)) await guardWrite(name, args);
   switch (name) {
     case "get_ledgers": {
       const { query } = args as { query?: string };
@@ -6030,7 +6312,7 @@ export async function handleTool(
         addressApplicableFrom,
         extraFields,
       });
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyLedgerWrite(ledgerName));
     }
 
@@ -6128,7 +6410,7 @@ export async function handleTool(
         ...(await applyVoucherCostCentre(voucherArgs)),
         partyDetails: await resolvePartyDetails(voucherArgs.mode, voucherArgs.partyLedger),
       });
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyVoucherWrite(voucherArgs.voucherType, voucherArgs.voucherNumber, voucherArgs.date)
       );
@@ -6147,8 +6429,11 @@ export async function handleTool(
       // Each Accounting Invoice party is looked up once, however many vouchers use it.
       const partyCache = new Map<string, Promise<PartyDetails | undefined>>();
       const costCentreCache: CostCentreFlagCache = new Map();
+      const booksFrom = await booksStartDate();
+      const batchNumbers = new Set<string>();
       for (const item of vouchers) {
         try {
+          await assertBillWise("create_voucher", item);
           const shaped = await applyVoucherCostCentre(item, costCentreCache);
           let partyDetails: PartyDetails | undefined;
           if (item.mode === "Accounting Invoice" && item.partyLedger) {
@@ -6157,7 +6442,14 @@ export async function handleTool(
             }
             partyDetails = await partyCache.get(item.partyLedger)!;
           }
-          valid.push({ item, entry: buildVoucherBatchEntry({ ...shaped, partyDetails }) });
+          const entry = buildVoucherBatchEntry({ ...shaped, partyDetails });
+          await precheckWrite(createVouchersBatchXml([entry]), booksFrom);
+          const key = `${item.voucherType}|${item.voucherNumber}`.toLowerCase();
+          if (item.voucherNumber && batchNumbers.has(key)) {
+            throw new Error(`Nothing was sent for this one: ${item.voucherType} number '${item.voucherNumber}' is given twice in this batch.`);
+          }
+          batchNumbers.add(key);
+          valid.push({ item, entry });
         } catch (err) {
           invalid.push({ item, reason: err instanceof Error ? err.message : String(err) });
         }
@@ -6240,7 +6532,7 @@ export async function handleTool(
     case "create_sales_invoice": {
       const invoiceArgs = args as Parameters<typeof createSalesInvoiceXml>[0];
       const xml = await createSalesInvoiceXml(invoiceArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(invoiceArgs.voucherType ?? "Sales", invoiceArgs.voucherNumber, invoiceArgs.date));
     }
 
@@ -6248,14 +6540,14 @@ export async function handleTool(
       const invoiceArgs = args as Parameters<typeof updateSalesInvoiceXml>[0];
       await assertVoucherUnambiguous(invoiceArgs.voucherType ?? "Sales", invoiceArgs.voucherNumber, invoiceArgs.date);
       const xml = await updateSalesInvoiceXml(invoiceArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(invoiceArgs.voucherType ?? "Sales", invoiceArgs.voucherNumber, invoiceArgs.date));
     }
 
     case "create_purchase_invoice": {
       const invoiceArgs = args as Parameters<typeof createPurchaseInvoiceXml>[0];
       const xml = await createPurchaseInvoiceXml(invoiceArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(invoiceArgs.voucherType ?? "Purchase", invoiceArgs.voucherNumber, invoiceArgs.date));
     }
 
@@ -6263,14 +6555,14 @@ export async function handleTool(
       const invoiceArgs = args as Parameters<typeof updatePurchaseInvoiceXml>[0];
       await assertVoucherUnambiguous(invoiceArgs.voucherType ?? "Purchase", invoiceArgs.voucherNumber, invoiceArgs.date);
       const xml = await updatePurchaseInvoiceXml(invoiceArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(invoiceArgs.voucherType ?? "Purchase", invoiceArgs.voucherNumber, invoiceArgs.date));
     }
 
     case "create_credit_note": {
       const noteArgs = args as Parameters<typeof createCreditNoteXml>[0];
       const xml = await createCreditNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(noteArgs.voucherType ?? "Credit Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
@@ -6278,14 +6570,14 @@ export async function handleTool(
       const noteArgs = args as Parameters<typeof updateCreditNoteXml>[0];
       await assertVoucherUnambiguous(noteArgs.voucherType ?? "Credit Note", noteArgs.voucherNumber, noteArgs.date);
       const xml = await updateCreditNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(noteArgs.voucherType ?? "Credit Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
     case "create_debit_note": {
       const noteArgs = args as Parameters<typeof createDebitNoteXml>[0];
       const xml = await createDebitNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(noteArgs.voucherType ?? "Debit Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
@@ -6293,14 +6585,14 @@ export async function handleTool(
       const noteArgs = args as Parameters<typeof updateDebitNoteXml>[0];
       await assertVoucherUnambiguous(noteArgs.voucherType ?? "Debit Note", noteArgs.voucherNumber, noteArgs.date);
       const xml = await updateDebitNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite(noteArgs.voucherType ?? "Debit Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
     case "create_delivery_note": {
       const noteArgs = args as Parameters<typeof createDeliveryNoteXml>[0];
       const xml = await createDeliveryNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Delivery Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
@@ -6308,14 +6600,14 @@ export async function handleTool(
       const noteArgs = args as Parameters<typeof updateDeliveryNoteXml>[0];
       await assertVoucherUnambiguous("Delivery Note", noteArgs.voucherNumber, noteArgs.date);
       const xml = await updateDeliveryNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Delivery Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
     case "create_receipt_note": {
       const noteArgs = args as Parameters<typeof createReceiptNoteXml>[0];
       const xml = await createReceiptNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Receipt Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
@@ -6323,14 +6615,14 @@ export async function handleTool(
       const noteArgs = args as Parameters<typeof updateReceiptNoteXml>[0];
       await assertVoucherUnambiguous("Receipt Note", noteArgs.voucherNumber, noteArgs.date);
       const xml = await updateReceiptNoteXml(noteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Receipt Note", noteArgs.voucherNumber, noteArgs.date));
     }
 
     case "create_sales_order": {
       const orderArgs = args as Parameters<typeof createSalesOrderXml>[0];
       const xml = await createSalesOrderXml(orderArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Sales Order", orderArgs.voucherNumber, orderArgs.date));
     }
 
@@ -6338,14 +6630,14 @@ export async function handleTool(
       const orderArgs = args as Parameters<typeof updateSalesOrderXml>[0];
       await assertVoucherUnambiguous("Sales Order", orderArgs.voucherNumber, orderArgs.date);
       const xml = await updateSalesOrderXml(orderArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Sales Order", orderArgs.voucherNumber, orderArgs.date));
     }
 
     case "create_purchase_order": {
       const orderArgs = args as Parameters<typeof createPurchaseOrderXml>[0];
       const xml = await createPurchaseOrderXml(orderArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Purchase Order", orderArgs.voucherNumber, orderArgs.date));
     }
 
@@ -6353,14 +6645,14 @@ export async function handleTool(
       const orderArgs = args as Parameters<typeof updatePurchaseOrderXml>[0];
       await assertVoucherUnambiguous("Purchase Order", orderArgs.voucherNumber, orderArgs.date);
       const xml = await updatePurchaseOrderXml(orderArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Purchase Order", orderArgs.voucherNumber, orderArgs.date));
     }
 
     case "create_job_work_in_order": {
       const jwArgs = args as Parameters<typeof createJobWorkInOrderXml>[0];
       const xml = await createJobWorkInOrderXml(jwArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Job Work In Order", jwArgs.voucherNumber, jwArgs.date));
     }
 
@@ -6368,14 +6660,14 @@ export async function handleTool(
       const jwArgs = args as Parameters<typeof updateJobWorkInOrderXml>[0];
       await assertVoucherUnambiguous("Job Work In Order", jwArgs.voucherNumber, jwArgs.date);
       const xml = await updateJobWorkInOrderXml(jwArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Job Work In Order", jwArgs.voucherNumber, jwArgs.date));
     }
 
     case "create_job_work_out_order": {
       const jwArgs = args as Parameters<typeof createJobWorkOutOrderXml>[0];
       const xml = await createJobWorkOutOrderXml(jwArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Job Work Out Order", jwArgs.voucherNumber, jwArgs.date));
     }
 
@@ -6383,14 +6675,14 @@ export async function handleTool(
       const jwArgs = args as Parameters<typeof updateJobWorkOutOrderXml>[0];
       await assertVoucherUnambiguous("Job Work Out Order", jwArgs.voucherNumber, jwArgs.date);
       const xml = await updateJobWorkOutOrderXml(jwArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Job Work Out Order", jwArgs.voucherNumber, jwArgs.date));
     }
 
     case "create_sales_quotation": {
       const quoteArgs = args as Parameters<typeof createSalesQuotationXml>[0];
       const xml = await createSalesQuotationXml(quoteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Sales Quotation", quoteArgs.voucherNumber, quoteArgs.date));
     }
 
@@ -6398,14 +6690,14 @@ export async function handleTool(
       const quoteArgs = args as Parameters<typeof updateSalesQuotationXml>[0];
       await assertVoucherUnambiguous("Sales Quotation", quoteArgs.voucherNumber, quoteArgs.date);
       const xml = await updateSalesQuotationXml(quoteArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Sales Quotation", quoteArgs.voucherNumber, quoteArgs.date));
     }
 
     case "create_stock_journal": {
       const stockJournalArgs = args as Parameters<typeof createStockJournalXml>[0];
       const xml = await createStockJournalXml(stockJournalArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyVoucherWrite(stockJournalArgs.voucherType ?? "Stock Journal", stockJournalArgs.voucherNumber, stockJournalArgs.date)
       );
@@ -6419,7 +6711,7 @@ export async function handleTool(
         stockJournalArgs.date
       );
       const xml = await updateStockJournalXml(stockJournalArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyVoucherWrite(stockJournalArgs.voucherType ?? "Stock Journal", stockJournalArgs.voucherNumber, stockJournalArgs.date)
       );
@@ -6428,7 +6720,7 @@ export async function handleTool(
     case "create_material_in": {
       const materialArgs = args as Parameters<typeof createMaterialInXml>[0];
       const xml = await createMaterialInXml(materialArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Material In", materialArgs.voucherNumber, materialArgs.date));
     }
 
@@ -6436,14 +6728,14 @@ export async function handleTool(
       const materialArgs = args as Parameters<typeof updateMaterialInXml>[0];
       await assertVoucherUnambiguous("Material In", materialArgs.voucherNumber, materialArgs.date);
       const xml = await updateMaterialInXml(materialArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Material In", materialArgs.voucherNumber, materialArgs.date));
     }
 
     case "create_material_out": {
       const materialArgs = args as Parameters<typeof createMaterialOutXml>[0];
       const xml = await createMaterialOutXml(materialArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Material Out", materialArgs.voucherNumber, materialArgs.date));
     }
 
@@ -6451,14 +6743,14 @@ export async function handleTool(
       const materialArgs = args as Parameters<typeof updateMaterialOutXml>[0];
       await assertVoucherUnambiguous("Material Out", materialArgs.voucherNumber, materialArgs.date);
       const xml = await updateMaterialOutXml(materialArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Material Out", materialArgs.voucherNumber, materialArgs.date));
     }
 
     case "create_rejections_in": {
       const rejArgs = args as Parameters<typeof createRejectionsInXml>[0];
       const xml = await createRejectionsInXml(rejArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Rejections In", rejArgs.voucherNumber, rejArgs.date));
     }
 
@@ -6466,14 +6758,14 @@ export async function handleTool(
       const rejArgs = args as Parameters<typeof updateRejectionsInXml>[0];
       await assertVoucherUnambiguous("Rejections In", rejArgs.voucherNumber, rejArgs.date);
       const xml = await updateRejectionsInXml(rejArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Rejections In", rejArgs.voucherNumber, rejArgs.date));
     }
 
     case "create_rejections_out": {
       const rejArgs = args as Parameters<typeof createRejectionsOutXml>[0];
       const xml = await createRejectionsOutXml(rejArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Rejections Out", rejArgs.voucherNumber, rejArgs.date));
     }
 
@@ -6481,14 +6773,14 @@ export async function handleTool(
       const rejArgs = args as Parameters<typeof updateRejectionsOutXml>[0];
       await assertVoucherUnambiguous("Rejections Out", rejArgs.voucherNumber, rejArgs.date);
       const xml = await updateRejectionsOutXml(rejArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherWrite("Rejections Out", rejArgs.voucherNumber, rejArgs.date));
     }
 
     case "create_physical_stock": {
       const physicalStockArgs = args as Parameters<typeof createPhysicalStockXml>[0];
       const xml = await createPhysicalStockXml(physicalStockArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyVoucherWrite("Physical Stock", physicalStockArgs.voucherNumber, physicalStockArgs.date)
       );
@@ -6498,7 +6790,7 @@ export async function handleTool(
       const physicalStockArgs = args as Parameters<typeof updatePhysicalStockXml>[0];
       await assertVoucherUnambiguous("Physical Stock", physicalStockArgs.voucherNumber, physicalStockArgs.date);
       const xml = await updatePhysicalStockXml(physicalStockArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyVoucherWrite("Physical Stock", physicalStockArgs.voucherNumber, physicalStockArgs.date)
       );
@@ -6507,21 +6799,21 @@ export async function handleTool(
     case "create_group": {
       const { name: groupName, oldName, parent } = args as { name: string; oldName?: string; parent: string };
       const xml = createGroupXml(groupName, parent, oldName);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyMasterWrite("Group", groupName));
     }
 
     case "create_stock_group": {
       const { name: stockGroupName, parent } = args as { name: string; parent: string };
       const xml = createStockGroupXml(stockGroupName, parent);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyMasterWrite("Stock Group", stockGroupName));
     }
 
     case "create_unit": {
       const unitArgs = args as Parameters<typeof createUnitXml>[0];
       const xml = createUnitXml(unitArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyMasterWrite("Unit", unitArgs.symbol, [
           { name: "ISSIMPLEUNIT" },
@@ -6537,14 +6829,14 @@ export async function handleTool(
     case "create_godown": {
       const { name: godownName, parent } = args as { name: string; parent?: string };
       const xml = createGodownXml(godownName, parent);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyMasterWrite("Godown", godownName));
     }
 
     case "create_cost_category": {
       const costCategoryArgs = args as Parameters<typeof createCostCategoryXml>[0];
       const xml = createCostCategoryXml(costCategoryArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyMasterWrite("Cost Category", costCategoryArgs.name, [
           { name: "ALLOCATESTOREVENUE", datatype: "boolean" },
@@ -6556,14 +6848,14 @@ export async function handleTool(
     case "create_cost_centre": {
       const costCentreArgs = args as Parameters<typeof createCostCentreXml>[0];
       const xml = createCostCentreXml(costCentreArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyMasterWrite("Cost Centre", costCentreArgs.name, [{ name: "CATEGORY" }]));
     }
 
     case "create_voucher_type": {
       const voucherTypeArgs = args as Parameters<typeof createVoucherTypeXml>[0];
       const xml = createVoucherTypeXml(voucherTypeArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyMasterWrite("Voucher Type", voucherTypeArgs.name, [
           { name: "NUMBERINGMETHOD" },
@@ -6631,7 +6923,7 @@ export async function handleTool(
         ignoreNegativeStock,
         extraFields,
       });
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyStockItemWrite(itemName));
     }
 
@@ -6654,21 +6946,21 @@ export async function handleTool(
         extraFields?: Record<string, string>;
       };
       const xml = updateStockItemXml(updateItemArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyStockItemWrite(updateItemArgs.name));
     }
 
     case "delete_stock_item": {
       const { name: itemName } = args as { name: string };
       const xml = deleteStockItemXml(itemName);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyAbsence("Stock Item", itemName));
     }
 
     case "set_bill_of_materials": {
       const bomArgs = args as Parameters<typeof setBillOfMaterialsXml>[0];
       const xml = setBillOfMaterialsXml(bomArgs);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyStockItemWrite(bomArgs.stockItem));
     }
 
@@ -6700,11 +6992,8 @@ export async function handleTool(
         partyLedger?: string;
       };
       await assertVoucherUnambiguous(voucherArgs.voucherType, voucherArgs.voucherNumber, voucherArgs.date);
-      const xml = updateVoucherXml({
-        ...(await applyVoucherCostCentre(voucherArgs)),
-        partyDetails: await resolvePartyDetails(voucherArgs.mode, voucherArgs.partyLedger),
-      });
-      const result = await tallyRequest(xml);
+      const xml = updateVoucherXml(await prepareVoucherUpdate(voucherArgs));
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () =>
         verifyVoucherWrite(voucherArgs.voucherType, voucherArgs.voucherNumber, voucherArgs.date)
       );
@@ -6718,18 +7007,20 @@ export async function handleTool(
       };
       await assertVoucherUnambiguous(voucherType, voucherNumber, date);
       const xml = deleteVoucherXml(voucherType, voucherNumber, date);
-      const result = await tallyRequest(xml);
+      const result = await tallyRequest(await finalizeWriteXml(name, args, xml));
       return checkImportResult(result, () => verifyVoucherAbsent(voucherType, voucherNumber, date));
     }
 
     case "preview_write": {
       const { toolName, args: innerArgs } = args as { toolName: string; args: Record<string, unknown> };
       prunePendingWrites();
-      const xml = await buildWriteXml(toolName, innerArgs ?? {});
-      const description = describeWrite(toolName, innerArgs ?? {});
+      const company = await currentCompany();
+      await guardWrite(toolName, innerArgs ?? {});
+      const xml = await finalizeWriteXml(toolName, innerArgs ?? {}, await buildWriteXml(toolName, innerArgs ?? {}));
+      const description = `${describeWrite(toolName, innerArgs ?? {})} in ${company}`;
       const previewId = randomBytes(12).toString("hex");
-      pendingWrites.set(previewId, { toolName, description, xml, expiresAt: Date.now() + PREVIEW_TTL_MS });
-      return JSON.stringify({ previewId, toolName, description, xml }, null, 2);
+      pendingWrites.set(previewId, { toolName, args: innerArgs ?? {}, company, description, xml, expiresAt: Date.now() + PREVIEW_TTL_MS });
+      return JSON.stringify({ previewId, toolName, company, description, xml }, null, 2);
     }
 
     case "confirm_write": {
@@ -6743,9 +7034,18 @@ export async function handleTool(
             `Call preview_write again to get a fresh one.`
         );
       }
+      const company = await currentCompany();
+      if (company !== entry.company) {
+        throw new Error(
+          `Nothing was posted: this preview was made for '${entry.company}', but Tally is now on '${company}'. Switch back ` +
+            `with set_company and confirm again, or make a new preview for the company you want.`
+        );
+      }
+      // Something may have been posted since the preview was made.
+      await precheckWrite(entry.xml, await booksStartDate());
       pendingWrites.delete(previewId);
       const result = await tallyRequest(entry.xml);
-      return `Confirmed ${entry.toolName} — ${entry.description}\n${await checkImportResult(result)}`;
+      return `Confirmed ${entry.toolName} — ${entry.description}\n${await checkImportResult(result, () => verifyConfirmedWrite(entry))}`;
     }
 
     case "sync_to_sql": {

@@ -40,7 +40,7 @@ dedicated report tool for movement/ageing/godown, on purpose.
 
 `sync_voucher_ledger_entries_to_sql(from, to)` pulls voucher **ledger
 lines** (which ledger, amount, cost centre, bill allocation) — one row per
-ledger line per bill allocation — for one date range into the same cache,
+ledger line, several bills joined with ` + ` — for one date range into the same cache,
 additive by date range like the others. This fills a different gap:
 `vouchers`/`sync_vouchers_to_sql` only carry each voucher's single overall
 total, with no way to see which ledgers it actually posted to. Whenever a

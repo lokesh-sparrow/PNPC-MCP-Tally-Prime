@@ -42,16 +42,21 @@
           </PART>
           <LINE NAME="PNPCMCPEntryLine">
             <FIELDS>FldLedgerName,FldAmount,FldIsDeemedPositive,FldCostCentre</FIELDS>
-            <EXPLODE>PNPCMCPEntrySubPart</EXPLODE>
+            <EXPLODE>PNPCMCPBillPart</EXPLODE>
+            <EXPLODE>PNPCMCPDescPart</EXPLODE>
             <XMLTAG>ENTRY</XMLTAG>
           </LINE>
           <FIELD NAME="FldLedgerName"><SET>$LedgerName</SET><XMLTAG>ledger</XMLTAG></FIELD>
           <FIELD NAME="FldAmount"><SET>$$StringFindAndReplace:(if $$IsDebit:$Amount then -$$NumValue:$Amount else $$NumValue:$Amount):"(-)":"-"</SET><XMLTAG>amount</XMLTAG></FIELD>
           <FIELD NAME="FldIsDeemedPositive"><SET>if $IsDeemedPositive then 1 else 0</SET><XMLTAG>is_deemed_positive</XMLTAG></FIELD>
           <FIELD NAME="FldCostCentre"><SET>if $$IsEmpty:$CategoryAllocations[1].CostCentreAllocations[1].Name then "" else $CategoryAllocations[1].CostCentreAllocations[1].Name</SET><XMLTAG>cost_centre</XMLTAG></FIELD>
-          <PART NAME="PNPCMCPEntrySubPart">
-            <LINES>PNPCMCPBillLine,PNPCMCPDescLine</LINES>
+          <PART NAME="PNPCMCPBillPart">
+            <LINES>PNPCMCPBillLine</LINES>
             <REPEAT>PNPCMCPBillLine : BillAllocations</REPEAT>
+            <SCROLLED>Vertical</SCROLLED>
+          </PART>
+          <PART NAME="PNPCMCPDescPart">
+            <LINES>PNPCMCPDescLine</LINES>
             <REPEAT>PNPCMCPDescLine : UserDescription</REPEAT>
             <SCROLLED>Vertical</SCROLLED>
           </PART>
@@ -68,7 +73,7 @@
           <FIELD NAME="FldBillType"><SET>$BillType</SET><XMLTAG>bill_type</XMLTAG></FIELD>
           <COLLECTION NAME="PNPCMCPVoucherLedgerEntriesCollection">
             <TYPE>Voucher</TYPE>
-            <FETCH>AllLedgerEntries</FETCH>
+            <FETCH>AllLedgerEntries,AllLedgerEntries.BillAllocations.Name</FETCH>
             <FILTER>PNPCMCPFilterCancelled,PNPCMCPFilterOptional</FILTER>
           </COLLECTION>
           <SYSTEM TYPE="Formulae" NAME="PNPCMCPFilterCancelled">NOT $IsCancelled</SYSTEM>

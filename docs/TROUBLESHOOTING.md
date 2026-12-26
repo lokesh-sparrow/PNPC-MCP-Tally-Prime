@@ -307,8 +307,8 @@ change and confirm the fresh `previewId` promptly.
 ## Audit trail & permission scoping
 
 - Every tool call — read or write — is appended to a local JSONL file
-  (`TALLY_AUDIT_LOG_PATH`, default `audit.log.jsonl` next to the installed
-  package), tagged with a best-effort Tally company name. Read it back with
+  (`TALLY_AUDIT_LOG_PATH`, default `.pnpc-mcp-tally-prime/audit.log.jsonl` in
+  your home folder, so it survives updates), tagged with a best-effort Tally company name. Read it back with
   `get_audit_log` (`limit?`, `toolFilter?`, `company?`, `format?`).
 - Entries older than 90 days are permanently deleted — checked once when
   the server process starts, and again on any write once the file passes

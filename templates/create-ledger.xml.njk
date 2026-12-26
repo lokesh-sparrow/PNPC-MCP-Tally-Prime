@@ -15,7 +15,7 @@
             <NAME>{{ name }}</NAME>
             {% if parent %}<PARENT>{{ parent }}</PARENT>{% endif %}
             {% if openingBalance is not undefined %}<OPENINGBALANCE>{{ openingBalance }}</OPENINGBALANCE>{% endif %}
-            {% if maintainBillWise %}<ISBILLWISEON>Yes</ISBILLWISEON>{% endif %}
+            {% if maintainBillWise is not undefined %}<ISBILLWISEON>{{ "Yes" if maintainBillWise else "No" }}</ISBILLWISEON>{% endif %}
             {% if costCentresApplicable is not undefined %}<ISCOSTCENTRESON>{{ "Yes" if costCentresApplicable else "No" }}</ISCOSTCENTRESON>{% endif %}
             {% if trn %}<VATTINNUMBER>{{ trn }}</VATTINNUMBER>{% endif %}
             {% if email %}<EMAIL>{{ email }}</EMAIL>{% endif %}

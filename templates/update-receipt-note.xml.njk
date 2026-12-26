@@ -14,7 +14,7 @@
             <ISINVOICE>No</ISINVOICE>
             {% if reference %}<REFERENCE>{{ reference }}</REFERENCE>{% endif %}
             {% if referenceDate %}<REFERENCEDATE>{{ referenceDate }}</REFERENCEDATE>{% endif %}
-            <NARRATION>{{ narration }}</NARRATION>
+            {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             <PARTYNAME>{{ partyLedger }}</PARTYNAME>
             <PARTYLEDGERNAME>{{ partyLedger }}</PARTYLEDGERNAME>
             {% if supplierTrn %}<TRADERCONSVATTINNO>{{ supplierTrn }}</TRADERCONSVATTINNO>{% endif %}

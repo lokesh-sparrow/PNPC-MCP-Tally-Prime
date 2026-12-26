@@ -13,7 +13,7 @@
             <VCHENTRYMODE>Item Invoice</VCHENTRYMODE>
             <ISINVOICE>No</ISINVOICE>
             <REFERENCE>{{ orderNumber }}</REFERENCE>
-            <NARRATION>{{ narration }}</NARRATION>
+            {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             <PARTYNAME>{{ partyLedger }}</PARTYNAME>
             <PARTYLEDGERNAME>{{ partyLedger }}</PARTYLEDGERNAME>
             {% for item in items %}<ALLINVENTORYENTRIES.LIST>

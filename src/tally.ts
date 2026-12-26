@@ -13,6 +13,10 @@ export class TallyConnectionError extends Error {
 }
 
 export async function tallyRequest(xml: string): Promise<unknown> {
+  return parseTallyResponse(await tallyRequestText(xml));
+}
+
+export async function tallyRequestText(xml: string): Promise<string> {
   let res: Response;
   try {
     res = await fetch(TALLY_URL, {
@@ -45,6 +49,10 @@ export async function tallyRequest(xml: string): Promise<unknown> {
     );
   }
 
+  return text;
+}
+
+export function parseTallyResponse(text: string): unknown {
   const parsed = parser.parse(text) as any;
 
   // Tally reports request-level errors inside the XML body itself, not via HTTP status.

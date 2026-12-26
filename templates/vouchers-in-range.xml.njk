@@ -47,7 +47,7 @@
           <FIELD NAME="FldNarration"><SET>$Narration</SET><XMLTAG>narration</XMLTAG></FIELD>
           <COLLECTION NAME="PNPCMCPVouchersInRangeCollection">
             <TYPE>Voucher</TYPE>
-            <FETCH>AllLedgerEntries,Narration,PartyLedgerName,CostCentreName</FETCH>
+            <FETCH>AllLedgerEntries,Narration,PartyLedgerName,CostCentreName,Reference,ReferenceDate,TraderConsVatTinNo,StateName,CountryOfResidence,EmiratePos,PlaceOfSupplyCountry</FETCH>
             <FILTER>FilterCancelledVouchers,FilterOptionalVouchers</FILTER>
           </COLLECTION>
           <SYSTEM TYPE="Formulae" NAME="FilterPartyLedger">$$IsEqual:$LedgerName:$PartyLedgerName</SYSTEM>

@@ -481,8 +481,8 @@ function syncVoucherLedgerEntriesXml(fromDate: string, toDate: string): string {
 }
 
 // Syncs voucher LEDGER LINES (party/sales/VAT/expense ledger, amount,
-// cost centre, bill allocation — one row per ledger line per bill
-// allocation) for one date range into the session-scoped cache. This is
+// cost centre, bill allocation — one row per ledger line; several bills on
+// one line are joined) for one date range into the session-scoped cache. This is
 // the piece get_vouchers/sync_vouchers_to_sql can't provide — those return
 // only each voucher's single overall total, not which ledgers it actually
 // posted to and for how much. Needed whenever a ledger's balance has to be
@@ -528,27 +528,28 @@ export async function syncVoucherLedgerEntries(from: string, to: string): Promis
           .map((d: any) => str(d?.TEXT) ?? "")
           .filter((t: string) => t.length > 0);
         const description = descLines.length > 0 ? descLines.join(" | ") : null;
-        for (const bill of bills) {
-          entryCount++;
-          await db.query(
-            `INSERT INTO voucher_ledger_entries
-               (voucher_guid, date, voucher_type, voucher_number, ledger, amount, is_deemed_positive, cost_centre, bill_name, bill_type, description)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-            [
-              str(v.VOUCHER_GUID),
-              date,
-              str(v.VOUCHER_TYPE),
-              str(v.VOUCHER_NUMBER),
-              str(entry.LEDGER),
-              num(entry.AMOUNT),
-              entry.IS_DEEMED_POSITIVE === 1 || entry.IS_DEEMED_POSITIVE === "1",
-              str(entry.COST_CENTRE) || null,
-              str(bill.BILL_NAME) || null,
-              str(bill.BILL_TYPE) || null,
-              description,
-            ]
-          );
-        }
+        // One row per ledger line, even when it settles several bills — a row per
+        // bill would repeat the line's full amount and double-count SUM(amount).
+        const joined = (key: string) => [...new Set(bills.map((x: any) => str(x?.[key]) ?? "").filter(Boolean))].join(" + ") || null;
+        entryCount++;
+        await db.query(
+          `INSERT INTO voucher_ledger_entries
+             (voucher_guid, date, voucher_type, voucher_number, ledger, amount, is_deemed_positive, cost_centre, bill_name, bill_type, description)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [
+            str(v.VOUCHER_GUID),
+            date,
+            str(v.VOUCHER_TYPE),
+            str(v.VOUCHER_NUMBER),
+            str(entry.LEDGER),
+            num(entry.AMOUNT),
+            entry.IS_DEEMED_POSITIVE === 1 || entry.IS_DEEMED_POSITIVE === "1",
+            str(entry.COST_CENTRE) || null,
+            joined("BILL_NAME"),
+            joined("BILL_TYPE"),
+            description,
+          ]
+        );
       }
     }
     await db.exec("COMMIT");

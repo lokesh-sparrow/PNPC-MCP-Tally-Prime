@@ -1,13 +1,26 @@
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync, openSync, closeSync, unlinkSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync, openSync, closeSync, unlinkSync, copyFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const moduleDir = dirname(fileURLToPath(import.meta.url));
 
-// Defaults to a file next to the installed package (one per TALLY_URL this
-// connector talks to, in practice — one install per company/session on a
-// shared server) — override with TALLY_AUDIT_LOG_PATH for a shared location.
-const AUDIT_LOG_PATH = process.env.TALLY_AUDIT_LOG_PATH ?? join(moduleDir, "..", "audit.log.jsonl");
+// Kept in the user's home folder, not next to the package: installing an update
+// replaces the package folder, which erased the log every time. Override with
+// TALLY_AUDIT_LOG_PATH for a shared location.
+const DEFAULT_LOG_PATH = join(homedir(), ".pnpc-mcp-tally-prime", "audit.log.jsonl");
+const AUDIT_LOG_PATH = process.env.TALLY_AUDIT_LOG_PATH || DEFAULT_LOG_PATH;
+
+// Earlier versions logged next to the package itself; carry that over once.
+try {
+  const oldLog = join(moduleDir, "..", "audit.log.jsonl");
+  if (AUDIT_LOG_PATH === DEFAULT_LOG_PATH && !existsSync(AUDIT_LOG_PATH) && existsSync(oldLog)) {
+    mkdirSync(dirname(AUDIT_LOG_PATH), { recursive: true });
+    copyFileSync(oldLog, AUDIT_LOG_PATH);
+  }
+} catch {
+  // The log starts fresh; never block startup over it.
+}
 
 export type AuditOutcome = "success" | "error" | "denied";
 

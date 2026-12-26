@@ -10,7 +10,7 @@
           <VOUCHER DATE="{{ tallyDate }}" TAGNAME="Voucher Number" TAGVALUE="{{ voucherNumber }}" VCHTYPE="{{ voucherType }}" ACTION="Alter">
             <DATE>{{ tallyDate }}</DATE>
             <VOUCHERTYPENAME>{{ voucherType }}</VOUCHERTYPENAME>
-            <NARRATION>{{ narration }}</NARRATION>
+            {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             {% for cost in additionalCosts %}<LEDGERENTRIES.LIST>
               <ADDLALLOCTYPE>{{ cost.allocationType }}</ADDLALLOCTYPE>
               <LEDGERNAME>{{ cost.ledgerName }}</LEDGERNAME>

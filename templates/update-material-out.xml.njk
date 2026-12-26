@@ -14,7 +14,7 @@
             <PERSISTEDVIEW>Multi Consumption Voucher View</PERSISTEDVIEW>
             <PARTYNAME>{{ partyLedger }}</PARTYNAME>
             <PARTYLEDGERNAME>{{ partyLedger }}</PARTYLEDGERNAME>
-            <NARRATION>{{ narration }}</NARRATION>
+            {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             <LEDGERENTRIES.LIST>
               <LEDGERNAME>{{ partyLedger }}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>

@@ -10,7 +10,7 @@
           <VOUCHER DATE="{{ tallyDate }}" TAGNAME="Voucher Number" TAGVALUE="{{ voucherNumber }}" VCHTYPE="Rejections Out" ACTION="Alter">
             <DATE>{{ tallyDate }}</DATE>
             <VOUCHERTYPENAME>Rejections Out</VOUCHERTYPENAME>
-            <NARRATION>{{ narration }}</NARRATION>
+            {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             {% for item in items %}<ALLINVENTORYENTRIES.LIST>
               <STOCKITEMNAME>{{ item.stockItem }}</STOCKITEMNAME>
               <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>

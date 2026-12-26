@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pnpc-mcp-tally-prime",
   "display_name": "PNPC-MCP-Tally-Prime",
-  "version": "1.14.3",
+  "version": "1.14.4",
   "description": "PNPC's connector for reading from and writing to TallyPrime (ledgers, vouchers, P&L, balance sheet, stock, SQL cache) directly from Claude.",
   "author": {
     "name": "PNPC Global"
@@ -126,7 +126,7 @@
     { "name": "create_stock_item", "description": "Create a new stock item in TallyPrime" },
     { "name": "update_stock_item", "description": "Update the group and/or unit of an existing stock item in TallyPrime" },
     { "name": "delete_stock_item", "description": "Delete a stock item from TallyPrime. Fails if it has transactions posted against it." },
-    { "name": "update_voucher", "description": "Update an existing voucher in TallyPrime, replacing its ledger entries and narration" },
+    { "name": "update_voucher", "description": "Update an existing voucher in TallyPrime, keeping whatever details the edit does not mention" },
     { "name": "delete_voucher", "description": "Permanently delete an existing voucher from TallyPrime, with no trace left behind" },
     { "name": "sync_to_sql", "description": "Pull ledgers, groups, and stock items into this session's in-memory SQL cache for fast ad-hoc querying" },
     { "name": "sync_vouchers_to_sql", "description": "Pull voucher headers for one date range into this session's in-memory SQL cache" },
