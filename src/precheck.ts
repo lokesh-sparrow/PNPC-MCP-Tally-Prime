@@ -1,5 +1,6 @@
 import { tallyRequestText, parseTallyResponse } from "./tally.js";
 import { render } from "./templates.js";
+import { tdlText } from "./reads.js";
 import { childNodes, childText, unescapeXml } from "./preserve.js";
 
 // Checks a write before it is sent. Tally doesn't just reject an entry with a
@@ -8,7 +9,6 @@ import { childNodes, childText, unescapeXml } from "./preserve.js";
 // masters it mentions (both seen live). So nothing is sent unless every name in
 // it exists and its number is free.
 
-const quote = (s: string) => `"${s.replace(/"/g, '""')}"`;
 const plain = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 async function listObjects(
@@ -28,7 +28,7 @@ export async function missingMasters(type: string, names: string[]): Promise<str
   let left = [...new Map(names.map((n) => [plain(n), n.trim()])).values()];
   for (let i = 0; i < left.length; i += 20) {
     const part = left.slice(i, i + 20);
-    const found = new Set((await listObjects(type, "Name", part.map((n) => `$Name = ${quote(n)}`).join(" OR "))).map((o) => plain(o.name)));
+    const found = new Set((await listObjects(type, "Name", part.map((n) => `$Name = ${tdlText(n)}`).join(" OR "))).map((o) => plain(o.name)));
     left = left.map((n) => (part.includes(n) && found.has(plain(n)) ? "" : n));
   }
   left = left.filter(Boolean);
@@ -120,7 +120,7 @@ export async function precheckWrite(xml: string, booksFrom: string): Promise<voi
     const used = await listObjects(
       "Voucher",
       "Date,VoucherNumber",
-      `$VoucherNumber = ${quote(number)} AND $VoucherTypeName = ${quote(type)}`,
+      `$VoucherNumber = ${tdlText(number)} AND $VoucherTypeName = ${tdlText(type)}`,
       { from, to: shift(from, 1) }
     );
     const clash = used.find((v) => childText(v.inner, "DATE") < shift(from, 1));

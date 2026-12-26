@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pnpc-mcp-tally-prime",
   "display_name": "PNPC-MCP-Tally-Prime",
-  "version": "1.14.4",
+  "version": "1.14.5",
   "description": "PNPC's connector for reading from and writing to TallyPrime (ledgers, vouchers, P&L, balance sheet, stock, SQL cache) directly from Claude.",
   "author": {
     "name": "PNPC Global"
@@ -77,8 +77,8 @@
     { "name": "get_ledger_vouchers", "description": "Get all voucher entries posted to a specific ledger within a date range" },
     { "name": "create_ledger", "description": "Create a new ledger in TallyPrime, or rename/update an existing one by passing oldName" },
     { "name": "delete_master", "description": "Delete one or more masters (ledger, group, stock item, voucher type, unit, godown, cost centre, etc.) from TallyPrime by name" },
-    { "name": "set_company", "description": "Switch TallyPrime's active company context" },
-    { "name": "set_period", "description": "Switch TallyPrime's active reporting period (from/to date)" },
+    { "name": "set_company", "description": "Choose which open company the next requests work on" },
+    { "name": "set_period", "description": "Choose the period for reads without dates of their own" },
     { "name": "create_voucher", "description": "Create a new voucher (e.g. Payment, Receipt, Sales, Purchase, Journal) in TallyPrime, with 2 or more ledger entries, as a normal voucher or an Accounting Invoice" },
     { "name": "create_vouchers_batch", "description": "Post many vouchers in one call, chunked and verified per chunk, for bulk work where posting one at a time is impractical" },
     { "name": "create_stock_journal", "description": "Create a Stock Journal or Manufacturing Journal voucher in TallyPrime, moving inventory from one or more source items to one or more destination items" },

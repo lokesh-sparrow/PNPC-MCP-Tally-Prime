@@ -13,8 +13,8 @@ A date that isn't real (e.g. `31-02-2026`) is rejected before anything is sent t
 | `get_groups` | — | All account groups: name, parent |
 | `get_voucher_types` | — | All configured voucher types: name, parent |
 | `get_cost_centres` | — | All cost centres: name, parent |
-| `get_vouchers` | `from`, `to` | Day Book entries in the date range — a flat array of header rows (guid, date, voucher_type, voucher_number, reference, party_ledger, amount, narration), no line detail. Rebuilt on the same Voucher collection query `sync_vouchers_to_sql` uses. An earlier version called Tally's canned "Day Book" report directly and was confirmed live to silently ignore the date range entirely — returning the identical fixed set of vouchers regardless of the requested range, even for a year before the company's books start. Fixed by switching to the collection-based query, which does respect the range |
-| `get_ledger_vouchers` | `ledgerName`, `from`, `to` | Voucher entries posted to one ledger |
+| `get_vouchers` | `from`, `to`, `includeOptional?` | Day Book entries in the date range — a flat array of header rows (guid, date, voucher_type, voucher_number, reference, party_ledger, amount, narration), no line detail. Rebuilt on the same Voucher collection query `sync_vouchers_to_sql` uses. An earlier version called Tally's canned "Day Book" report directly and was confirmed live to silently ignore the date range entirely — returning the identical fixed set of vouchers regardless of the requested range, even for a year before the company's books start. Fixed by switching to the collection-based query, which does respect the range |
+| `get_ledger_vouchers` | `ledgerName`, `from`, `to` | One ledger's movements with its opening balance. A ledger used on several lines of one voucher counts with all of them |
 | `get_company_info` | — | Currently open company details |
 | `get_profit_and_loss` | `from`, `to` | P&L statement |
 | `get_balance_sheet` | `asOf` | Balance Sheet as of a date |
@@ -35,7 +35,7 @@ A date that isn't real (e.g. `31-02-2026`) is rejected before anything is sent t
 | `get_gst_liability_summary` | `from`, `to` | India GST liability for a period. Same hybrid design as `get_vat_liability_summary` (`TAXTYPE = "GST"` OR name pattern for CGST/SGST/IGST input/output/payable/receivable/RCM), same reasoning (Tally's structural tag alone misses every real-activity ledger in a real company file, confirmed live), same `"rcm"` category kept separate from input/output. Deliberately excludes generic expense ledgers that merely mention GST in their name (a freight ledger, a "GST Expenses"/"GST Ineligible" write-off ledger) — those distorted the result when tested against real data and are excluded on purpose. |
 | `get_audit_log` | `limit?` (default 50), `toolFilter?`, `writesOnly?`, `fromDate?`/`toDate?` (DD-MM-YYYY), `company?`, `format?` (`'json'`/`'summary'`) | Reads entries from the local append-only audit log (`audit.ts`) — every tool call through this server, read or write, with timestamp/args/outcome/company tag. `company` filters to entries tagged with that exact Tally company name. `format: 'summary'` returns a compact table + outcome counts instead of raw JSON, for handing to a reviewer. Entries older than 90 days are hard-deleted — see "Audit trail & permission scoping" below. |
 | `get_health_check` | — | Attempts a real Company collection query and inspects the *shape* of the response, not just whether the HTTP call succeeded — a wrong port can still return `200 OK` from an entirely different service (Tally's own license server on port 9999 answers with an HTML status page) which would otherwise look like a working gateway. Reports `tallyUrl`, `gatewayReachable`, `companyOpen`, `connectionError`, `readOnlyMode`, `disabledTools`, `auditLogPath`. Always allowed regardless of read-only mode (it's in `READ_ONLY_TOOLS`). |
-| `preview_write` | `toolName`, `args` | Builds the exact XML any write tool (`create_*`/`update_*`/`delete_*`/`set_bill_of_materials`) would send, without sending it — nothing touches Tally. Reuses that tool's own arg parsing and pre-checks (e.g. `assertVoucherUnambiguous` for `update_*`/`delete_voucher`), so the preview already reflects any refusal. Returns `{previewId, toolName, description, xml}` and stores the entry in-memory for 15 minutes. In `READ_ONLY_TOOLS` — a `create_*` preview makes no gateway call at all, and an `update_*`/`delete_*` preview only makes the same read-only collision-check query that tool would normally make, so it works even when writes are blocked. |
+| `preview_write` | `toolName`, `args` | Builds the exact XML any write tool (`create_*`/`update_*`/`delete_*`/`set_bill_of_materials`) would send, without sending it — nothing touches Tally. Reuses that tool's own arg parsing and pre-checks (e.g. finding the exact voucher for `update_*`/`delete_voucher`), so the preview already reflects any refusal. Returns `{previewId, toolName, description, xml}` and stores the entry in-memory for 15 minutes. In `READ_ONLY_TOOLS` — a preview only makes the same read-only checks that tool makes first, so it works even when writes are blocked. |
 
 ## Write tools
 
@@ -105,6 +105,12 @@ voucher back up by without one.
 | `delete_voucher` | `voucherType`, `voucherNumber`, `date` | Permanently deletes a voucher (true delete, no trace — distinct from Cancel). Matched the same way as `update_voucher`. |
 | `delete_master` | `collection`, `names` | Deletes one or more masters of any collection type (`LEDGER`, `GROUP`, `STOCKGROUP`, `STOCKITEM`, `VOUCHERTYPE`, `UNIT`, `GODOWN`, `COSTCATEGORY`, `COSTCENTRE`, ...) by exact name. |
 
+### Options on many tools
+
+- **`company`** — on every tool that reads or writes: which open company this one request is for. A posting stays with that company to the end, even if somebody switches company on Tally's screen meanwhile.
+- **`optional`** — on every voucher tool: `true` saves an Optional voucher, which can be reviewed in Tally but doesn't affect the books. Update it with `optional: false` to make it regular. `get_vouchers` lists them with `includeOptional: true`.
+- **`bankDetails`** (simple Payment or Receipt) or **`bank`** on a line of `entries` — cheque or transfer details: `transactionType`, `instrumentNumber`, `instrumentDate`, `bankName`, `payTo`, `upiId`. Only a bank account can hold them.
+
 ### Voucher entry modes
 
 TallyPrime enters an accounting voucher in one of three modes (Ctrl+H, "Change Voucher Mode" in the voucher screen). Each is stored differently, so each needs its own shape — read back live from real vouchers of each kind:
@@ -121,25 +127,13 @@ Some voucher types are set up for manual numbering. A Tax Invoice with no `vouch
 
 `buyerName` (on `create_voucher`, `update_voucher`, `create_vouchers_batch`, `create_sales_invoice`/`update_sales_invoice` and `create_credit_note`/`update_credit_note`) sets the mailing name in the voucher's own Party Details — the Buyer (Bill to) box — without changing the party ledger. Leave it out and the ledger's mailing name is used, as before. On an edit, pass it again to keep it. Confirmed live on create, edit, bulk posting and item invoices: Tally stores the override on the voucher while the ledger and every other voucher on it stay unchanged.
 
-### Voucher type collision — affects every `update_*`/`delete_voucher` tool
+### Vouchers that share a number
 
-Tally's Alter/Delete lookup (`TAGNAME="Voucher Number"`/`TAGVALUE`) matches by
-**date + voucher number only** — the `VCHTYPE` attribute you pass is **not**
-used to scope the match, even though each voucher type numbers independently
-(so a Sales #4 and a Purchase #4 can both legitimately exist on the same
-date). In practice, altering "Purchase #4" instead silently hit an
-unrelated pre-existing "Sales #4" on the same date, converted it to Purchase,
-and auto-renumbered it — corrupting a real voucher with no error.
-
-Every `update_*` tool and `delete_voucher` now calls an internal
-`assertVoucherUnambiguous(voucherType, voucherNumber, date)` check first
-(queries a lightweight `Voucher` collection for that date, filters to the
-requested number) and **throws before sending anything to Tally** if more
-than one voucher type shares that number on that date, or if the requested
-type doesn't match what actually exists. There is no safe way to force the
-operation through the API when a real collision exists — resolve it in
-Tally (renumber one of the colliding vouchers) or edit/delete the voucher
-directly in Tally's UI instead.
+Vouchers of different types often share a number on the same date (a Payment 1 and a
+Receipt 1). Every edit and delete finds the voucher by type, date and number, then
+points Tally at that voucher's own internal id, so only that one can be touched. If two
+vouchers of the *same* type share a number and date, nothing is changed and you are asked
+to renumber one in Tally first.
 
 ### Audit trail & permission scoping
 
@@ -187,8 +181,8 @@ operations against vouchers/ledgers.
 
 | Tool | Args | Effect |
 |---|---|---|
-| `set_company` | `companyName` | Switches Tally's active company — persistent, global state, affects every subsequent call. Only works if that company is already open in Tally; verifies the switch actually happened and throws an error otherwise (Tally's own `ChangeCurrentCompany` action silently no-ops on a company that isn't open — this tool does not). **Also empties every SQL-cache table and the cached godown list** — both are per-company data with no company column of their own, so a stale switch would otherwise keep serving the previous company's rows/godowns under the new company's name (confirmed live: this was a real gap before the fix). |
-| `set_period` | `from`, `to` | Switches Tally's active reporting period — same persistent-state caveat as `set_company`. |
+| `set_company` | `companyName` | Chooses the open company the next calls work on. Only this connector is affected: Tally's own screen doesn't change. The company must be open in Tally, otherwise nothing is done and the open ones are named. For a single request, pass `company` to that tool instead. |
+| `set_period` | `from`, `to` | Chooses the period for later reads that have no dates of their own, such as ledger balances. Until one is chosen, they cover the financial year of the company's latest entry. Tally's own screen doesn't change. |
 
 ## SQL cache tools
 

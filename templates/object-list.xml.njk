@@ -16,9 +16,11 @@
         <TDLMESSAGE>
           <COLLECTION NAME="PNPCMCPObjectList">
             <TYPE>{{ type }}</TYPE>
+            {% if childOf %}<CHILDOF>{{ childOf }}</CHILDOF>{% endif %}
             {% if filter %}<FILTER>PNPCMCPObjectFilter</FILTER>{% endif %}
             <FETCH>{{ fetch }}</FETCH>
-          </COLLECTION>
+            {% for c in compute %}<COMPUTE>{{ c.name }} : {{ c.formula }}</COMPUTE>
+            {% endfor %}          </COLLECTION>
           {% if filter %}<SYSTEM TYPE="Formulae" NAME="PNPCMCPObjectFilter">{{ filter }}</SYSTEM>{% endif %}
         </TDLMESSAGE>
       </TDL>

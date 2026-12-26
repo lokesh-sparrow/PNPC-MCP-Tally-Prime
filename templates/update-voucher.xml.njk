@@ -61,6 +61,16 @@
                   <AMOUNT>{{ entry.amount }}</AMOUNT>
                 </COSTCENTREALLOCATIONS.LIST>
               </CATEGORYALLOCATIONS.LIST>{% endif %}
+              {% if entry.bank %}<BANKALLOCATIONS.LIST>
+                <DATE>{{ entry.bank.tallyDate }}</DATE>
+                <INSTRUMENTDATE>{{ entry.bank.instrumentDate }}</INSTRUMENTDATE>
+                <TRANSACTIONTYPE>{{ entry.bank.transactionType }}</TRANSACTIONTYPE>
+                {% if entry.bank.bankName %}<BANKNAME>{{ entry.bank.bankName }}</BANKNAME>{% endif %}
+                {% if entry.bank.payTo %}<PAYMENTFAVOURING>{{ entry.bank.payTo }}</PAYMENTFAVOURING>{% endif %}
+                {% if entry.bank.instrumentNumber %}<INSTRUMENTNUMBER>{{ entry.bank.instrumentNumber }}</INSTRUMENTNUMBER>{% endif %}
+                {% if entry.bank.upiId %}<VIRTUALPAYMENTADDRESS>{{ entry.bank.upiId }}</VIRTUALPAYMENTADDRESS>{% endif %}
+                <AMOUNT>{{ entry.amount }}</AMOUNT>
+              </BANKALLOCATIONS.LIST>{% endif %}
             {% if isAccountingInvoice %}</LEDGERENTRIES.LIST>{% else %}</ALLLEDGERENTRIES.LIST>{% endif %}
             {% endfor %}
           </VOUCHER>

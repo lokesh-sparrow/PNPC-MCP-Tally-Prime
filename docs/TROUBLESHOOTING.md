@@ -162,22 +162,9 @@ Order-class vouchers (Sales Order, Purchase Order, etc.) were not observed
 to hit this check the same way. Reproduced independently in Tally's own UI
 (manually creating the voucher gives the identical "Voucher date is
 missing" message), so this is a genuine Tally behavior, not an API quirk.
-**Fix:** call `set_period` with a range covering the voucher's date before
-creating it — e.g. after restarting Tally, the active period can reset to
-the company's default financial year and silently exclude dates you were
-using earlier in the same session.
-
-Note: fixing the period resolved this for Material In/Out, Rejections
-In/Out, and Receipt Note. Delivery Note kept failing with the identical
-"Voucher date is missing" message afterward, on a date that worked for
-every other type including its own buying-side mirror (Receipt Note) —
-misleading in the same way as the period issue above, but for a different
-underlying cause: Delivery Note's numbering series had stopped
-auto-assigning voucher numbers in this company (see "Item-invoice voucher
-types... stop auto-numbering" below — Delivery Note turned out to be
-affected too, confirmed by reproducing the same block manually in Tally's
-UI and clearing it by typing a voucher number in by hand). **Fix:** same as
-that section — pass an explicit `voucherNumber` to `create_delivery_note`.
+**Fixed in v1.14.5:** every posting now carries the financial year of its own
+date, so the period on Tally's screen no longer matters. Checked live with a
+Journal, Receipt Note, Rejections Out and Delivery Note dated in another year.
 
 ### Item-invoice voucher types (Sales/Purchase/Credit Note/Debit Note, and confirmed live also Delivery Note) stop auto-numbering
 Some Tally configurations (seen after a **Company Data →
@@ -265,23 +252,21 @@ causing it to fail. Delete the voucher first, confirm the response, *then*
 delete the master.
 
 ### Deleting/altering hit the wrong voucher
-See [Voucher type collision](#voucher-type-collision) below — this is a
+See [Vouchers that share a number](#vouchers-that-share-a-number) below — this is a
 lookup ambiguity, not a delete-specific bug, and every `update_*`/
 `delete_voucher` tool now refuses rather than risk it.
 
 ## Voucher matching & safety
 
-### Voucher type collision
-Tally's Alter/Delete lookup (`TAGNAME="Voucher Number"`/`TAGVALUE`) matches
-by **date + voucher number only** — the voucher type you pass is not used to
-scope the match, even though each type numbers independently (a Sales #4 and
-a Purchase #4 can both legitimately exist on the same date). In practice,
-this silently altered/renumbered an unrelated voucher of a different type
-that happened to share the same number and date, with no error. Every
-`update_*` tool and `delete_voucher` now calls an internal
-`assertVoucherUnambiguous` check first and **refuses** if a collision exists
-— resolve it in Tally (renumber one of them) rather than looking for a way
-around the refusal.
+### Vouchers that share a number
+
+Vouchers of different types often share a number on the same date (a Payment 1 and a
+Receipt 1). Every edit and delete finds the voucher by type, date and number, then
+points Tally at that voucher's own internal id, so only that one can be touched. If two
+vouchers of the *same* type share a number and date, nothing is changed and you are asked
+to renumber one in Tally first.
+
+Before v1.14.5 such an edit or delete was refused.
 
 ### `confirm_write` fails with "No pending write found for previewId"
 Two causes, both by design: the `previewId` was already confirmed once
@@ -338,7 +323,7 @@ change and confirm the fresh `previewId` promptly.
 - `sync_vouchers_to_sql` only pulls headers (date, type, number, party,
   amount, narration) — no line items. For a busy company, sync in chunks
   (quarterly/monthly) rather than a full year at once, to stay under the
-  10s request timeout.
+  30s request timeout.
 
 ### A company switch outside `set_company` used to poison the cache silently (fixed as of v1.12.1)
 No cached row ever recorded which Tally company it came from — the cache

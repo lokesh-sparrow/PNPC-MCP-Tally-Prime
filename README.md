@@ -189,8 +189,8 @@ machine-readable schemas: [docs/TOOLS.md](docs/TOOLS.md).
 | `get_voucher_types` | — | Configured voucher types (Payment, Sales, Journal, ...) |
 | `get_cost_centres` | — | All cost centres |
 | `get_company_info` | — | Currently open company's details |
-| `get_vouchers` | `from`, `to` | Day Book — vouchers in that date range |
-| `get_ledger_vouchers` | `ledgerName`, `from`, `to` | Voucher entries posted to one ledger |
+| `get_vouchers` | `from`, `to`, `includeOptional?` | Day Book — vouchers in that date range |
+| `get_ledger_vouchers` | `ledgerName`, `from`, `to` | One ledger's movements with its opening balance; a ledger used on several lines of a voucher counts with all of them |
 | `get_profit_and_loss` | `from`, `to` | P&L statement |
 | `get_trial_balance` | `from`, `to` | Trial Balance |
 | `get_balance_sheet` | `asOf` | Balance Sheet as of a date |
@@ -266,13 +266,8 @@ and **As Voucher**. See
 
 > ℹ️ **`additionalCosts` on `create_stock_journal`/`update_stock_journal`:** this does **not** post a real transaction against the named ledger — its balance stays unchanged. It's a costing/valuation instruction only, telling Tally's stock valuation reports to fold that amount into the produced item's effective cost. The actual expense (e.g. paying labour) still needs recording separately, e.g. via `create_voucher`.
 
-> ℹ️ **Voucher type collision:** `update_voucher`, `update_sales_invoice`,
-> `update_purchase_invoice`, `update_credit_note`, `update_debit_note`,
-> `update_stock_journal`, `update_physical_stock`, and `delete_voucher` all
-> check for date+number ambiguity across voucher types before touching
-> anything, and refuse rather than risk altering/deleting the wrong one.
-> If you hit that refusal, see [Troubleshooting](docs/TROUBLESHOOTING.md)
-> for why it happens and how to resolve it in Tally.
+> ℹ️ **Shared voucher numbers:** a Payment 1 and a Receipt 1 on the same date are
+> no problem. Edits and deletes point Tally at the exact voucher by its internal id.
 
 ### Write — masters
 
@@ -301,19 +296,12 @@ and **As Voucher**. See
 
 | Tool | Input | Output |
 |---|---|---|
-| `set_company` | `companyName` | Switches TallyPrime's active company — affects every subsequent call until changed again |
-| `set_period` | `from`, `to` | Switches TallyPrime's active reporting period — affects every subsequent report until changed again |
+| `set_company` | `companyName` | Chooses the open company the next calls work on. Only this connector is affected: Tally's own screen doesn't change. The company must be open in Tally, otherwise nothing is done and the open ones are named. For a single request, pass `company` to that tool instead |
+| `set_period` | `from`, `to` | Chooses the period for later reads that have no dates of their own, such as ledger balances. Until one is chosen, they cover the financial year of the company's latest entry. Tally's own screen doesn't change |
 
-> These change **global, persistent state in Tally itself** (the same as
-> switching company/period from Tally's own UI) — not a per-call parameter.
-> If you're running multiple tools/sessions against the same Tally
-> instance, a `set_company`/`set_period` call from one affects what every
-> other caller sees next.
->
-> `set_company` can only switch to a company that is **already open** in
-> Tally (multiple companies can be open at once) — naming one that isn't
-> loaded returns an error rather than silently doing nothing. Open it in
-> Tally first (File → Select Company), then switch to it via this tool.
+> Neither changes anything on Tally's own screen, so people working in Tally
+> are not disturbed. A company has to be open in Tally before it can be used
+> (File → Select Company).
 
 ### SQL cache
 
@@ -449,6 +437,11 @@ surprises, the audit log, extension install issues, and more), see
 ```
 src/
   tally.ts        Tally HTTP client: sends XML, handles connection/timeout errors
+  reads.ts        Reads from Tally: what is asked for, and how the answer becomes rows
+  context.ts      Which company and period each request is for
+  precheck.ts     Checks names, numbers and dates before anything is sent
+  validate.ts     Refuses calls with misspelt or missing fields
+  preserve.ts     Puts back the details an edit doesn't mention
   clean.ts        Normalizes Tally's raw XML->JSON into predictable JSON
   templates.ts    Renders the Nunjucks XML templates in templates/
   db.ts           PGLite SQL cache: sync_to_sql / sync_vouchers_to_sql / query_sql

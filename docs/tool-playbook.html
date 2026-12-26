@@ -361,7 +361,7 @@
     <div class="stat-row">
       <div class="stat"><span class="n">87</span><span class="label">tools total</span></div>
       <div class="stat"><span class="n">7</span><span class="label">categories</span></div>
-      <div class="stat"><span class="n">v1.14.4</span><span class="label">current release</span></div>
+      <div class="stat"><span class="n">v1.14.5</span><span class="label">current release</span></div>
     </div>
   </header>
 
@@ -507,7 +507,7 @@
       note: "Not accounting entries — controlling which company/period Claude is looking at, and checking the connector itself.",
       tools: [
         ["set_company", "Switches which Tally company subsequent calls operate on.", "Switch to the company 'ABC Trading LLC'"],
-        ["set_period", "Switches Tally's active reporting period.", "Set the reporting period to the full 2024 financial year"],
+        ["set_period", "Chooses the period for reads that have no dates of their own.", "Set the reporting period to the full 2024 financial year"],
         ["get_health_check", "Confirms Tally is reachable, which company is open, and whether read-only mode is on.", "Run a health check — is everything connected properly?"],
         ["get_audit_log", "Reviews every tool call made through this connector, with outcome and (best-effort) company tag.", "Show me every write made through this connector in the last week"],
         ["preview_write", "Builds the exact XML for any write tool without sending it — nothing touches Tally. Returns a previewId to review before confirming.", "Before you post anything, draft these three invoices and show me exactly what each one will do first"],

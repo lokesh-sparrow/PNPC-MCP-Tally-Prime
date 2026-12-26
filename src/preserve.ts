@@ -9,11 +9,11 @@
 // So the existing object is read first and its details are put back into the
 // request, as the XML Tally itself exported.
 
-type Node = { tag: string; full: string; inner: string };
+export type XmlNode = { tag: string; full: string; inner: string };
 
 // Direct children of an XML fragment, as raw text.
-export function childNodes(xml: string): Node[] {
-  const nodes: Node[] = [];
+export function childNodes(xml: string): XmlNode[] {
+  const nodes: XmlNode[] = [];
   const re = /<(\/?)([A-Za-z0-9_:.]+)((?:"[^"]*"|[^">])*?)(\/?)>/g;
   let depth = 0;
   let start = 0;
@@ -40,7 +40,9 @@ export function childNodes(xml: string): Node[] {
 export function unescapeXml(s: string): string {
   return s
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
-    .replace(/&apos;|&#39;/g, "'").replace(/&amp;/g, "&");
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&#(9|10|13|3[2-9]|[4-9]\d|\d{3,6});/g, (_m, code) => String.fromCodePoint(Number(code)))
+    .replace(/&amp;/g, "&");
 }
 
 export function childText(inner: string, tag: string): string {
@@ -51,7 +53,7 @@ export function childText(inner: string, tag: string): string {
 const sameName = (a: string, b: string) =>
   a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
 
-const hasContent = (n: Node) => childNodes(n.inner).some((c) => c.inner.trim() !== "");
+const hasContent = (n: XmlNode) => childNodes(n.inner).some((c) => c.inner.trim() !== "");
 
 function sameAmount(a: string, b: string): boolean {
   const x = Number(a.replace(/,/g, ""));
@@ -80,9 +82,9 @@ const LINE_DETAILS = [
 ] as const;
 
 // Lines are matched by name, and by order where the same name appears twice.
-function matcher(old: Node[], nameTag: string) {
-  const used = new Set<Node>();
-  return (name: string): Node | undefined => {
+function matcher(old: XmlNode[], nameTag: string) {
+  const used = new Set<XmlNode>();
+  return (name: string): XmlNode | undefined => {
     const hit = old.find((n) => !used.has(n) && sameName(childText(n.inner, nameTag), name));
     if (hit) used.add(hit);
     return hit;
@@ -120,7 +122,7 @@ function lineAdditions(newInner: string, oldInner: string, name: string, cleared
   return added;
 }
 
-const addInside = (node: Node, extra: string) =>
+const addInside = (node: XmlNode, extra: string) =>
   extra ? node.full.slice(0, node.full.lastIndexOf("</")) + extra + `</${node.tag}>` : node.full;
 
 const INVENTORY = ["ALLINVENTORYENTRIES.LIST", "INVENTORYENTRIESIN.LIST", "INVENTORYENTRIESOUT.LIST"];
@@ -135,7 +137,7 @@ export type KeepOptions = {
   isItemTool: boolean;
 };
 
-function keepItemDetails(node: Node, old: Node, name: string, opts: KeepOptions): string {
+function keepItemDetails(node: XmlNode, old: XmlNode, name: string, opts: KeepOptions): string {
   const now = childNodes(node.inner);
   const before = childNodes(old.inner);
   const amount = childText(node.inner, "AMOUNT");
@@ -190,7 +192,7 @@ export function keepVoucherDetails(xml: string, existingInner: string, opts: Kee
   const before = childNodes(existingInner);
   const own = before.filter((n) => n.tag === "LEDGERENTRIES.LIST" && hasContent(n));
   const all = before.filter((n) => n.tag === "ALLLEDGERENTRIES.LIST" && hasContent(n));
-  const isLedgerLine = (n: Node) => n.tag === "LEDGERENTRIES.LIST" || n.tag === "ALLLEDGERENTRIES.LIST";
+  const isLedgerLine = (n: XmlNode) => n.tag === "LEDGERENTRIES.LIST" || n.tag === "ALLLEDGERENTRIES.LIST";
 
   if (opts.isItemTool && own.length > 0) {
     const sent = nodes.filter(isLedgerLine).map((n) => childText(n.inner, "LEDGERNAME"));
@@ -231,7 +233,7 @@ export function keepDatedVersions(xml: string, existingInner: string, tag: strin
   const end = xml.lastIndexOf(`</${tag}>`);
   const old = childNodes(existingInner).filter((n) => n.tag === tag && childText(n.inner, "APPLICABLEFROM"));
   if (start < 0 || end < 0 || old.length === 0) return xml;
-  const dateOf = (n: Node) => childText(n.inner, "APPLICABLEFROM");
+  const dateOf = (n: XmlNode) => childText(n.inner, "APPLICABLEFROM");
   old.sort((a, b) => dateOf(a).localeCompare(dateOf(b)));
   const sent = childNodes(xml.slice(start + tag.length + 2, end));
   const date = dateGiven ? sent.find((n) => n.tag === "APPLICABLEFROM")!.inner.trim() : dateOf(old[old.length - 1]);

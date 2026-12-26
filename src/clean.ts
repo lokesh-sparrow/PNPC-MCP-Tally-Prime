@@ -10,7 +10,8 @@ function coerceValue(v: unknown): unknown {
   if (typeof v !== "string") return v;
   const trimmed = v.trim();
   if (trimmed === "") return null;
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  // Codes stay text: a cheque number like 000123, or anything too long to be exact.
+  if (/^-?(0|[1-9]\d{0,14})(\.\d+)?$/.test(trimmed)) return Number(trimmed);
   return trimmed;
 }
 
@@ -32,7 +33,7 @@ export function cleanTallyResult(input: unknown): unknown {
 }
 
 // Pulls the list of records out of the DATA/ROW shape produced by
-// collection.xml.njk's Report/Form/Part/Line structure, and returns a flat
+// the reads in reads.ts, and returns a flat
 // array regardless of whether Tally returned 0, 1, or many rows.
 export function extractRecords(parsed: unknown): unknown[] {
   const cleaned = cleanTallyResult(parsed) as Record<string, unknown>;

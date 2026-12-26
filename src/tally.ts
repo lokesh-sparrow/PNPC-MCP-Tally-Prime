@@ -1,7 +1,12 @@
 import { XMLParser } from "fast-xml-parser";
-import { render } from "./templates.js";
+import { addContext } from "./context.js";
+import { masterList, CollectionField, CollectionFilter, ReadRequest } from "./reads.js";
+
+export type { CollectionField, CollectionFilter } from "./reads.js";
 
 export const TALLY_URL = process.env.TALLY_URL ?? "http://localhost:9000";
+
+const TIMEOUT_MS = 30_000;
 
 const parser = new XMLParser({ ignoreAttributes: false });
 
@@ -12,8 +17,12 @@ export class TallyConnectionError extends Error {
   }
 }
 
-export async function tallyRequest(xml: string): Promise<unknown> {
-  return parseTallyResponse(await tallyRequestText(xml));
+export async function tallyRequest(request: string | ReadRequest): Promise<unknown> {
+  if (typeof request === "string") return parseTallyResponse(await tallyRequestText(request));
+  const text = await tallyRequestText(request.xml);
+  const parsed = parseTallyResponse(text) as any;
+  // Something other than Tally answering on this port is reported as it came.
+  return parsed && "html" in parsed ? parsed : request.shape(text);
 }
 
 export async function tallyRequestText(xml: string): Promise<string> {
@@ -21,14 +30,16 @@ export async function tallyRequestText(xml: string): Promise<string> {
   try {
     res = await fetch(TALLY_URL, {
       method: "POST",
-      headers: { "Content-Type": "text/xml" },
-      body: xml,
-      signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "text/xml;charset=utf-16" },
+      // UTF-16 both ways: in UTF-8, Tally doesn't recognise some characters in
+      // names (seen live: a non-breaking space) and returns them damaged.
+      body: Buffer.from(addContext(xml), "utf16le"),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
     if (err instanceof Error && err.name === "TimeoutError") {
       throw new TallyConnectionError(
-        `Tally did not respond within 10s at ${TALLY_URL}. Is it busy or hung?`
+        `Tally did not respond within ${TIMEOUT_MS / 1000}s at ${TALLY_URL}. Is it busy or hung?`
       );
     }
     throw new TallyConnectionError(
@@ -41,7 +52,8 @@ export async function tallyRequestText(xml: string): Promise<string> {
     throw new TallyConnectionError(`Tally HTTP error: ${res.status} ${res.statusText}`);
   }
 
-  const text = await res.text();
+  const encoding = /utf-16/i.test(res.headers.get("content-type") ?? "") ? "utf-16le" : "utf-8";
+  const text = new TextDecoder(encoding).decode(await res.arrayBuffer());
 
   if (!text || text.trim() === "") {
     throw new TallyConnectionError(
@@ -80,34 +92,11 @@ export function parseTallyResponse(text: string): unknown {
   return parsed;
 }
 
-export type CollectionField = {
-  name: string;
-  // Tally's own SET expression needed to safely serialize non-string field
-  // types differs per type (dates/amounts need conversion or they hang the
-  // gateway rather than erroring) — default "string" is a plain passthrough.
-  datatype?: "string" | "date" | "amount" | "number" | "boolean" | "quantity" | "rate";
-  // Overrides the datatype-based SET expression entirely, for fields that need
-  // a custom formula (e.g. multi-line ADDRESS needs $$FullList, not a plain $Address).
-  expression?: string;
-};
-
-export type CollectionFilter = {
-  name: string;
-  // Raw Tally formula expression, e.g. "$IsRevenue" or '$$IsEqual:$Parent:"Stock-in-Hand"'.
-  expression: string;
-};
-
 export function buildCollectionXml(
   type: string,
   fields: CollectionField[],
   filters?: CollectionFilter[],
   dateRange?: { fromDate: string; toDate: string }
-): string {
-  return render("collection.xml.njk", {
-    type,
-    fields,
-    filters: filters ?? [],
-    fromDate: dateRange?.fromDate,
-    toDate: dateRange?.toDate,
-  });
+): ReadRequest {
+  return masterList(type, fields, filters, dateRange);
 }

@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { tallyRequest, buildCollectionXml, CollectionField } from "./tally.js";
 import { extractRecords } from "./clean.js";
-import { render } from "./templates.js";
+import { voucherTotals, voucherLines, voucherItems, ReadRequest } from "./reads.js";
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -326,8 +326,8 @@ export async function syncAll(): Promise<string> {
   );
 }
 
-function syncVouchersXml(fromDate: string, toDate: string): string {
-  return render("sync-vouchers.xml.njk", { fromDate, toDate });
+function syncVouchersXml(fromDate: string, toDate: string): ReadRequest {
+  return voucherTotals(fromDate, toDate);
 }
 
 // Syncs voucher HEADERS (not line items) for one date range into the
@@ -377,8 +377,8 @@ export async function syncVouchers(from: string, to: string): Promise<string> {
   );
 }
 
-function syncVoucherItemsXml(fromDate: string, toDate: string): string {
-  return render("sync-voucher-items.xml.njk", { fromDate, toDate });
+function syncVoucherItemsXml(fromDate: string, toDate: string): ReadRequest {
+  return voucherItems(fromDate, toDate);
 }
 
 // Syncs voucher INVENTORY LINE ITEMS (stock item, qty, rate, amount, godown,
@@ -476,8 +476,8 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
   );
 }
 
-function syncVoucherLedgerEntriesXml(fromDate: string, toDate: string): string {
-  return render("voucher-ledger-entries.xml.njk", { fromDate, toDate });
+function syncVoucherLedgerEntriesXml(fromDate: string, toDate: string): ReadRequest {
+  return voucherLines(fromDate, toDate);
 }
 
 // Syncs voucher LEDGER LINES (party/sales/VAT/expense ledger, amount,
