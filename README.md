@@ -136,9 +136,9 @@ OpenCode Desktop:
         "type": "local",
         "command": [
           "node",
-          "D:\Path\To\PNPC-MCP-Tally-Prime\dist\index.js"
+          "D:\\Path\\To\\PNPC-MCP-Tally-Prime\\dist\\index.js"
         ],
-        "cwd": "D:\Path\To\PNPC-MCP-Tally-Prime",
+        "cwd": "D:\\Path\\To\\PNPC-MCP-Tally-Prime",
         "environment": {
           "TALLY_URL": "http://localhost:9000"
         }
@@ -237,10 +237,10 @@ and **As Voucher**. See
 | `create_voucher` | `voucherType`, `date`, `voucherNumber?`, `reference?`, `narration?`, `debitLedger`/`creditLedger`/`amount` (simple 2-leg) **or** `entries?` (3+ legs), plus `debitBillName?`, `debitBillType?`, `creditBillName?`, `creditBillType?`, `debitCostCentre?`, `creditCostCentre?`, `costCategory?`, `debitDescription?`, `creditDescription?` | Creates a Payment/Receipt/Journal/Contra voucher — either a simple debit+credit pair, or any number of lines via `entries` (e.g. one payment split across three expense ledgers). Bill-wise allocation (`New Ref` / `Agst Ref`) requires `maintainBillWise` to have been set on the ledger. `voucherNumber` overrides Tally's auto-numbering; `reference` sets Tally's voucher-level `<REFERENCE>` field (e.g. a supplier's bill number) `debitDescription`/`creditDescription` (and `description` on each `entries` item) set Tally's built-in "Additional Descriptions for Ledgers" text — one array entry per line, shown under that ledger line. Confirmed live on a Journal: written through Tally's own `UserDescription` custom field and read back, regardless of voucher type. `mode` (`'Accounting Invoice'` with `partyLedger`, or `'As Voucher'`) picks Tally's voucher entry mode — see [Voucher entry modes](docs/TOOLS.md#voucher-entry-modes). `buyerName` prints a different name in the voucher's Buyer (Bill to) box without changing the ledger — see [Buyer name on a voucher](docs/TOOLS.md#buyer-name-on-a-voucher). `voucherCostCentre` fills an invoice's Cost Centre/Classes box and the lines that allow it. |
 | `create_vouchers_batch` | `vouchers` (array, same shape as `create_voucher` but `narration` required and unique per `voucherType` across the batch), `chunkSize?` (default 10, max 50) | Posts many vouchers in one call for bulk work (hundreds of adjustment journals, etc). Splits into chunks and bulk-verifies each chunk against Tally afterward by (`voucherType`, `narration`) — not `voucherNumber`, confirmed live to be silently reassigned by Tally's own auto-series even when set explicitly — even on a client-side error/timeout, since that doesn't prove Tally didn't still create some of them — reporting exactly which vouchers landed and which didn't, so a partial failure can be retried precisely rather than blindly resending everything Each voucher also accepts the same `debitDescription`/`creditDescription` and per-entry `description` as `create_voucher`. |
 | `update_voucher` | `voucherType`, `voucherNumber`, `date`, `reference?`, `narration?`, `debitLedger`/`creditLedger`/`amount` **or** `entries?`, `debitDescription?`, `creditDescription?` | Replaces an existing voucher's entries/reference in place — matched by type + date + voucher number. What the edit doesn't mention stays as it is: narration, reference, buyer details, and each line's cost centre, bill reference, description and cheque details. Pass an empty value to remove one. The narration or another header detail can be changed on its own, without passing the lines. |
-| `delete_voucher` | `voucherType`, `voucherNumber`, `date` | Permanently deletes a voucher — no trace left, distinct from cancelling (which keeps it visible, marked Cancelled) |
+| `delete_voucher` | `voucherType`, `voucherNumber`, `date` | Deletes a voucher — no trace left in Tally, distinct from cancelling (which keeps it visible, marked Cancelled). `undo_changes` can put it back |
 | `set_bank_dates` | `bankLedger`, `entries` (`voucherType`, `voucherNumber`, `date`, `bankDate`, `guid?`) | Marks entries as cleared by the bank, up to 100 at a time, by setting their bank date. Nothing else on the vouchers changes |
 | `cancel_voucher` | `voucherType`, `voucherNumber`, `date`, `narration?`, `guid?` | Cancels a voucher: it keeps its number but no longer affects the books, so an issued invoice leaves no gap in the series |
-| `undo_changes` | `ids` | Takes changes back: an edited or cancelled voucher becomes what it was, a deleted one is put back, a new one is removed |
+| `undo_changes` | `ids`, `overwriteLaterEdits` | Takes changes back: an edited or cancelled voucher becomes what it was, a deleted one is put back, a new one is removed. Stops if the voucher was edited in Tally afterwards |
 | `edit_vouchers` | `find` (as in `search_vouchers`, or `guids`), `change` (`ledgerFrom`/`ledgerTo`, `narration`, `narrationFind`/`narrationReplace`, `narrationAdd`, `reference`), `from`, `to`, `apply?`, `limit?` | Makes the same change to many vouchers. Lists them first; `apply: true` saves, and every other field is compared afterwards |
 | `match_bank_statement` | `bankLedger`, `lines` (array of `date`, `amount`, `reference?`, `description?`), `daysApart?`, `apply?` | Compares a bank statement with a bank ledger: matched, not sure, only on the statement, only in Tally. `apply: true` sets the bank dates of the matched lines; it never posts entries |
 | `settle_bills` | `party`, `from`, `to`, `settle?` (array of `voucherType`, `voucherNumber`, `date`, `bills`), `apply?` | Puts receipts or payments left On Account against a party's open bills. Lists both sides first |
@@ -305,8 +305,9 @@ and **As Voucher**. See
 
 > ⚠️ `create_ledger` / `update_voucher` / `delete_stock_item` / `delete_master` /
 > `delete_voucher` modify or remove existing data. Keep a Tally backup before
-> letting the model use these on data you care about — `delete_master` and
-> `delete_voucher` in particular have no undo.
+> letting the model use these on data you care about — `delete_master` in
+> particular has no undo. Vouchers changed or deleted through this connector can be
+> put back with `undo_changes`.
 
 ### Context switching
 
@@ -401,6 +402,7 @@ and `TALLY_DISABLED_TOOLS`.
 | `TALLY_AUDIT_LOG_PATH` | `.pnpc-mcp-tally-prime/audit.log.jsonl` in your home folder | Where the append-only audit log is written. Point multiple connector instances at one shared path if you want a single combined log |
 | `PORT` | `3939` | Port for `npm run start:http` (remote mode only) |
 | `TALLY_MCP_TOKEN` | _(unset)_ | Bearer token required on the HTTP server's `/mcp` endpoint if set (remote mode only) |
+| `TALLY_MCP_HOST` | all addresses with a token, `127.0.0.1` without | Address the HTTP server listens on (remote mode only) |
 | `PUBLIC_URL` | `http://localhost:<PORT>` | This server's externally-reachable HTTPS address (remote mode only) — required for the OAuth login flow in [docs/OAUTH_CONNECTORS.md](docs/OAUTH_CONNECTORS.md) to work |
 
 > **Running this alongside another Tally MCP connector?** Each connector needs

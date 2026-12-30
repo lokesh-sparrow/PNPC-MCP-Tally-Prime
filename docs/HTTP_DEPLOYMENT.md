@@ -38,8 +38,14 @@ Defaults to port `3939` (override with `PORT`). Endpoints:
 Set `TALLY_MCP_TOKEN` to a long random secret. Requests to `/mcp` must then
 include `Authorization: Bearer <token>`. **If you leave `TALLY_MCP_TOKEN`
 unset, `/mcp` is completely unauthenticated** — the server logs a warning on
-startup in that case. Do not expose an unauthenticated instance beyond
-`localhost`.
+startup and then answers this computer only (`127.0.0.1`), and refuses web pages
+from other sites. `TALLY_MCP_HOST` changes the address it listens on.
+
+After 10 wrong tokens on the sign-in page, an address has to wait 15 minutes.
+
+Several people can use one server, so every request that changes something has
+to name its company (`company`); a company chosen with `set_company` is used for
+reading only.
 
 ## Deployment notes
 
@@ -67,4 +73,5 @@ server also supports, and set `PUBLIC_URL` (below) to enable it.
 | `TALLY_URL` | `http://localhost:9000` | Tally's HTTP gateway address |
 | `PORT` | `3939` | Port for the HTTP server |
 | `TALLY_MCP_TOKEN` | _(unset)_ | Bearer token required on `/mcp` if set |
+| `TALLY_MCP_HOST` | all addresses with a token, `127.0.0.1` without | Address the server listens on |
 | `PUBLIC_URL` | `http://localhost:<PORT>` | This server's externally-reachable HTTPS address — required for the OAuth endpoints in [docs/OAUTH_CONNECTORS.md](./OAUTH_CONNECTORS.md) to advertise correct URLs |

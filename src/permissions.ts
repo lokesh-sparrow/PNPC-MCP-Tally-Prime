@@ -3,13 +3,16 @@
 // this to a shared/production company can restrict it before ever handing it
 // to an agent, rather than relying on the agent choosing not to call a tool.
 
-const PERMISSION_MODE = (process.env.TALLY_PERMISSION_MODE ?? "read_write").trim().toLowerCase();
+const MODE = (process.env.TALLY_PERMISSION_MODE || "read_write").trim().toLowerCase().replace(/[-\s]+/g, "_");
+// Anything that isn't plainly "read and write" is taken as read-only: a misspelling
+// must not leave the books open to changes.
+const PERMISSION_MODE = /^read_?write$/.test(MODE) ? "read_write" : "read_only";
 
 // The Claude Desktop Extension install screen exposes a plain boolean toggle
 // ("Read-only mode") rather than the read_only/read_write string enum above —
 // TALLY_READ_ONLY is what that toggle maps to (see manifest.json's
 // user_config.read_only_mode). Either one triggers the same block.
-const READ_ONLY_TOGGLE = (process.env.TALLY_READ_ONLY ?? "false").trim().toLowerCase() === "true";
+const READ_ONLY_TOGGLE = !/^(|false|0|no|off)$/i.test((process.env.TALLY_READ_ONLY ?? "").trim());
 
 const DISABLED_TOOLS = new Set(
   (process.env.TALLY_DISABLED_TOOLS ?? "")
@@ -17,6 +20,8 @@ const DISABLED_TOOLS = new Set(
     .map((s) => s.trim())
     .filter(Boolean)
 );
+
+export const disabledTools = (): string[] => [...DISABLED_TOOLS];
 
 // Returns a denial message if the call should be blocked, or null to allow it.
 export function checkPermission(toolName: string, isReadOnly: boolean): string | null {

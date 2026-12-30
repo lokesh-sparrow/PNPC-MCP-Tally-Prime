@@ -1,6 +1,6 @@
 import { tallyRequestText } from "./tally.js";
 import { XmlNode, childNodes, toNumber } from "./preserve.js";
-import { foreignIn, objectQuery, objectsIn, ledgerLinesOf, textOf } from "./reads.js";
+import { foreignIn, objectQuery, objectsIn, ledgerLinesOf, NOT_ORDER, POSTS, textOf } from "./reads.js";
 import { companyCurrencies, label as currencyLabel } from "./currency.js";
 
 // Reports worked out here from the books: bill ageing, bank reconciliation, a
@@ -62,8 +62,9 @@ export type Voucher = {
 const listsOf = (nodes: XmlNode[], tag: string) => nodes.filter((n) => n.tag === tag).map((n) => childNodes(n.inner)).filter((n) => n.length);
 
 // Vouchers in the books (not cancelled, optional or orders), a month at a time so
-// that no single answer is too big for Tally to give.
-export async function vouchers(from: string, to: string, withCheques = false): Promise<Voucher[]> {
+// that no single answer is too big for Tally to give. Delivery notes and others
+// that post to no ledger only come when asked for.
+export async function vouchers(from: string, to: string, withCheques = false, withStockOnly = false): Promise<Voucher[]> {
   const out: Voucher[] = [];
   const e = "AllLedgerEntries.";
   const fetch = [
@@ -75,7 +76,7 @@ export async function vouchers(from: string, to: string, withCheques = false): P
   for (let start = from; start <= to; ) {
     const monthEnd = new Date(Date.UTC(Number(start.slice(0, 4)), Number(start.slice(4, 6)), 0)).toISOString().slice(0, 10).replace(/-/g, "");
     const end = monthEnd < to ? monthEnd : to;
-    const text = await tallyRequestText(objectQuery({ type: "Voucher", from: start, to: end, fetch, filter: "NOT $$IsOrderVch:$VoucherTypeName" }));
+    const text = await tallyRequestText(objectQuery({ type: "Voucher", from: start, to: end, fetch, filter: withStockOnly ? NOT_ORDER : POSTS }));
     for (const { nodes } of objectsIn(text)) {
       if (textOf(nodes, "ISCANCELLED") === "Yes" || textOf(nodes, "ISOPTIONAL") === "Yes") continue;
       out.push({
@@ -106,11 +107,31 @@ const label = (v: Voucher) => ({ date: iso(v.date), type: v.type, number: v.numb
 
 // ---- Bill ageing ----------------------------------------------------------
 
+// The day a bill falls due. Tally gives its credit period as typed: "30 Days",
+// "2 Months", "1 Week", a plain number of days, or a date.
+export function dueOn(billDate: string, credit: string): string {
+  const text = credit.trim();
+  const shifted = (n: number) => new Date((dayNumber(billDate) + n) * 86_400_000).toISOString().slice(0, 10).replace(/-/g, "");
+  const date = /^(\d{1,2})-([a-z]{3})-(\d{2}|\d{4})$/i.exec(text);
+  if (date) {
+    const month = "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(low(date[2])) / 3 + 1;
+    return `${date[3].length === 2 ? "20" : ""}${date[3]}${String(month).padStart(2, "0")}${date[1].padStart(2, "0")}`;
+  }
+  if (/^(19|20)\d{6}$/.test(text)) return text;
+  const n = parseInt(text, 10) || 0;
+  if (/week/i.test(text)) return shifted(n * 7);
+  const months = /year/i.test(text) ? n * 12 : /month/i.test(text) ? n : 0;
+  if (!months) return shifted(n);
+  const [y, m, d] = [Number(billDate.slice(0, 4)), Number(billDate.slice(4, 6)) - 1 + months, Number(billDate.slice(6))];
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d, last))).toISOString().slice(0, 10).replace(/-/g, "");
+}
+
 export async function billAgeing(o: { side: "receivable" | "payable"; asOf: string; yearFrom: string; lastEntry: string; party?: string; buckets: number[]; from: "bill date" | "due date" }) {
   const group = o.side === "receivable" ? "Sundry Debtors" : "Sundry Creditors";
   const parties = new Map((await ledgers(o.yearFrom, o.asOf)).filter((l) => l.group === group && (!o.party || low(l.name) === low(o.party))).map((l) => [low(l.name), l]));
   if (parties.size === 0) throw new Error(o.party ? `'${o.party}' isn't a ledger under ${group}.` : `There are no ledgers under ${group}.`);
-  type Open = { party: string; bill: string; date: string; creditDays: number; amount: number; foreign?: { symbol: string; amount: number } };
+  type Open = { party: string; bill: string; date: string; credit: string; amount: number; foreign?: { symbol: string; amount: number } };
   const open = new Map<string, Open>();
   const key = (party: string, bill: string) => `${low(party)}|${low(bill)}`;
   for (const { nodes } of objectsIn(await tallyRequestText(objectQuery({ type: "Bills", fetch: "Name,Parent,BillDate,ClosingBalance,BillCreditPeriod" })))) {
@@ -118,7 +139,7 @@ export async function billAgeing(o: { side: "receivable" | "payable"; asOf: stri
     if (!parties.has(low(party))) continue;
     const bill = textOf(nodes, "NAME");
     open.set(key(party, bill), {
-      party, bill, date: textOf(nodes, "BILLDATE"), creditDays: parseInt(textOf(nodes, "BILLCREDITPERIOD"), 10) || 0, amount: toNumber(textOf(nodes, "CLOSINGBALANCE") || "0"),
+      party, bill, date: textOf(nodes, "BILLDATE"), credit: textOf(nodes, "BILLCREDITPERIOD"), amount: toNumber(textOf(nodes, "CLOSINGBALANCE") || "0"),
       foreign: foreignIn(textOf(nodes, "CLOSINGBALANCE")),
     });
   }
@@ -131,7 +152,7 @@ export async function billAgeing(o: { side: "receivable" | "payable"; asOf: stri
         for (const b of e.bills) {
           if (!b.name) continue;
           const id = key(e.ledger, b.name);
-          const now = open.get(id) ?? { party: e.ledger, bill: b.name, date: b.date || v.date, creditDays: 0, amount: 0 };
+          const now = open.get(id) ?? { party: e.ledger, bill: b.name, date: b.date || v.date, credit: "", amount: 0 };
           now.amount = cents(now.amount - b.amount);
           if (b.foreign) now.foreign = { symbol: b.foreign.symbol, amount: cents((now.foreign?.amount ?? 0) - b.foreign.amount) };
           open.set(id, now);
@@ -146,7 +167,7 @@ export async function billAgeing(o: { side: "receivable" | "payable"; asOf: stri
     .filter((b) => Math.abs(b.amount) > 0.005 && b.date <= o.asOf)
     .map((b) => {
       const age = days(b.date, o.asOf);
-      const overdue = age - b.creditDays;
+      const overdue = days(dueOn(b.date, b.credit), o.asOf);
       const counted = Math.max(0, o.from === "due date" ? overdue : age);
       const at = edges.findIndex((e) => counted <= e);
       return { party: b.party, bill: b.bill, billDate: iso(b.date), amount: cents(b.amount * sign), ...(b.foreign ? { inItsCurrency: `${b.foreign.symbol} ${cents(b.foreign.amount * sign)}` } : {}), ageDays: age, overdueDays: Math.max(0, overdue), bucket: names[at < 0 ? names.length - 1 : at] };
@@ -225,7 +246,13 @@ const emirateOf = (s: string) => EMIRATES.find((e) => plainName(e) === plainName
 export async function vatReturn(o: { from: string; to: string; yearFrom: string; companyEmirate: string; emirateBy: "place of supply" | "company" }) {
   const all = await ledgers(o.yearFrom, o.to);
   const byName = new Map(all.map((l) => [low(l.name), l]));
-  const isTax = (l?: Ledger) => !!l && l.group === "Duties & Taxes" && /vat|r\.?c\.?m|reverse/i.test(`${l.name} ${l.taxType}`) && !/payable|receivable|refund|control|penalt|fine/i.test(l.name);
+  // A name that says input or output is enough, whatever group the ledger is kept
+  // under: "Input VAT Receivable" is often a current asset.
+  const isTax = (l?: Ledger): boolean => {
+    if (!l || l.revenue || !/vat|r\.?c\.?m|reverse/i.test(`${l.name} ${l.taxType}`) || /refund|control|penalt|fine\b|settle/i.test(l.name)) return false;
+    if (/(^|[^a-z])vat|vat([^a-z]|$)|r\.?c\.?m|reverse/i.test(l.name) && /input|output|recoverable/i.test(l.name)) return true;
+    return l.group === "Duties & Taxes" && !/payable|receivable/i.test(l.name);
+  };
   const kind = (l: Ledger) => (/r\.?c\.?m|reverse/i.test(l.name) ? "reverse" : /input|recover/i.test(l.name) ? "input" : /output/i.test(l.name) ? "output" : "unclear");
   const income = new Set(["Sales Accounts", "Direct Incomes", "Indirect Incomes"]);
   const cost = new Set(["Purchase Accounts", "Direct Expenses", "Indirect Expenses", "Fixed Assets"]);
@@ -243,19 +270,30 @@ export async function vatReturn(o: { from: string; to: string; yearFrom: string;
     const output = sum("output");
     const input = -sum("input");
     if (taxes.some((x) => kind(x.l!) === "unclear")) flag(v, "VAT ledger name doesn't say input or output", sales || spend, sum("unclear"));
-    const settles = output !== 0 && sales === 0 && spend === 0;
-    if (settles || (input !== 0 && sales === 0 && spend === 0)) {
+    // A closing entry may carry a small round-off: far too little for the VAT on it.
+    const other = Math.max(Math.abs(sales), Math.abs(spend));
+    const settles = output !== 0 && other <= Math.max(1, (Math.abs(output) / 0.05) * 0.01);
+    if (settles || (input !== 0 && other <= Math.min(1, Math.abs(input)))) {
       flag(v, "VAT entry with no sale or expense on it (a payment, adjustment or VAT closing entry?) — not included", 0, output - input);
       continue;
     }
     const rcm = taxes.filter((x) => kind(x.l!) === "reverse");
     if (rcm.length) {
-      const out = add(rcm.filter((x) => x.amount > 0).map((x) => x.amount));
-      const inn = add(rcm.filter((x) => x.amount < 0).map((x) => -x.amount));
-      reverse.output = cents(reverse.output + out);
-      reverse.input = cents(reverse.input + inn);
-      reverse.amount = cents(reverse.amount + (spend || out / 0.05));
-      continue;
+      // By the ledger's name where it says which side it is, so a reversal is taken
+      // off; otherwise by debit and credit, the other way round when the cost is reversed.
+      const side = (x: (typeof rcm)[number]) => (/output|payable/i.test(x.l!.name) ? "out" : /input|recover|receivable/i.test(x.l!.name) ? "in" : x.amount > 0 !== spend < 0 ? "out" : "in");
+      const out = add(rcm.filter((x) => side(x) === "out").map((x) => x.amount));
+      const inn = add(rcm.filter((x) => side(x) === "in").map((x) => -x.amount));
+      if (spend === 0 && out <= 0 && inn <= 0) {
+        flag(v, "reverse charge ledgers cleared, with no expense on the voucher (a VAT closing entry?) — not included", 0, out);
+      } else {
+        const base = cents((out || inn) / 0.05);
+        reverse.output = cents(reverse.output + out);
+        reverse.input = cents(reverse.input + inn);
+        reverse.amount = cents(reverse.amount + base);
+        if (Math.abs(out - inn) > 0.05) flag(v, `reverse charge is ${out} on the output side and ${inn} on the input side`, base, cents(out - inn));
+        if (spend && Math.abs(base) - Math.abs(spend) > Math.max(1, Math.abs(spend) * 0.005)) flag(v, `reverse charge VAT is more than 5% of the expense (${spend})`, spend, out);
+      }
     }
     if (output !== 0) {
       const emirate = emirateOf(o.emirateBy === "company" ? o.companyEmirate : v.emirate);
@@ -267,7 +305,7 @@ export async function vatReturn(o: { from: string; to: string; yearFrom: string;
       if (Math.abs(sales - base) > Math.max(1, Math.abs(base) * 0.005)) {
         flag(v, `VAT is 5% of ${base}, but the sale is ${sales}: the other ${cents(sales - base)} has no VAT on it (zero-rated, exempt or out of scope?)`, sales - base);
       }
-    } else if (sales !== 0 && input === 0) {
+    } else if (sales !== 0 && input === 0 && rcm.length === 0) {
       flag(v, "sale with no VAT: decide zero-rated (box 4), exempt (box 5) or out of scope", sales);
     }
     if (input !== 0) {
@@ -281,6 +319,10 @@ export async function vatReturn(o: { from: string; to: string; yearFrom: string;
   const outputTotal = cents(add(standard.map((s) => s.vat)) + reverse.output);
   const inputTotal = cents(box9.vat + reverse.input);
   const names = new Set(["output", "input", "reverse"]);
+  // Named like VAT but in no box: for a person to look at.
+  const leftOut = all
+    .filter((l) => !isTax(l) && !l.revenue && !/^(Sundry (Debtors|Creditors)|Bank Accounts|Cash-in-Hand)$/.test(l.group) && /(^|[^a-z])vat([^a-z]|$)/i.test(l.name) && (l.closing || l.opening))
+    .map((l) => ({ ledger: l.name, group: l.group, balanceAtEnd: cents(l.closing) }));
   const ledgerCheck = all.filter((l) => isTax(l) && names.has(kind(l)) && (l.closing || l.opening)).map((l) => ({ ledger: l.name, balanceAtEnd: cents(l.closing) }));
   return {
     period: { from: iso(o.from), to: iso(o.to) }, emirateTakenFrom: o.emirateBy,
@@ -291,12 +333,46 @@ export async function vatReturn(o: { from: string; to: string; yearFrom: string;
     box9_standardRatedExpenses: box9,
     box10_reverseChargeExpenses: { amount: reverse.amount, vat: reverse.input },
     box12_outputVat: outputTotal, box13_recoverableVat: inputTotal, box14_payable: cents(outputTotal - inputTotal),
-    toReview: review, vatLedgers: ledgerCheck,
+    toReview: review, vatLedgers: ledgerCheck, ...(leftOut.length ? { vatLedgersNotCounted: leftOut } : {}),
     note: "A working from the books, not a filed return. Amounts are VAT divided by 5%. The FTA asks for box 1 by the emirate of your own establishment; use emirateBy 'company' for that, or 'place of supply' to follow what is on each invoice.",
   };
 }
 
 // ---- Checks on the books ---------------------------------------------------
+
+// Numbers that are skipped, for each series: "INV/12/25-26" or, for a run, "INV/12/25-26 to
+// INV/20/25-26 (9)". Of several figures in a number, the one that counts up is the one that varies most.
+export function missingNumbers(numbers: string[]): string[] {
+  const shapes = new Map<string, string[][]>();
+  for (const n of new Set(numbers)) {
+    const parts = n.split(/(\d+)/);
+    if (parts.length < 3) continue;
+    const shape = parts.filter((_p, i) => i % 2 === 0).join("#");
+    shapes.set(shape, [...(shapes.get(shape) ?? []), parts]);
+  }
+  const out: string[] = [];
+  for (const all of shapes.values()) {
+    const places = all[0].map((_p, i) => i).filter((i) => i % 2 === 1);
+    const varied = (i: number) => new Set(all.map((p) => p[i])).size;
+    const at = places.reduce((best, i) => (varied(i) > varied(best) ? i : best));
+    const series = new Map<string, string[][]>();
+    for (const p of all) {
+      const rest = p.map((x, i) => (i === at ? "#" : x)).join("");
+      series.set(rest, [...(series.get(rest) ?? []), p]);
+    }
+    for (const own of series.values()) {
+      const width = Math.min(...own.map((p) => p[at].length));
+      const nums = [...new Set(own.map((p) => Number(p[at])))].sort((a, b) => a - b);
+      const text = (n: number) => own[0].map((x, i) => (i === at ? String(n).padStart(width, "0") : x)).join("");
+      for (let i = 1; i < nums.length; i++) {
+        const [from, to] = [nums[i - 1] + 1, nums[i] - 1];
+        if (from === to) out.push(text(from));
+        else if (from < to) out.push(`${text(from)} to ${text(to)} (${to - from + 1})`);
+      }
+    }
+  }
+  return out;
+}
 
 export async function checkBooks(o: { from: string; to: string; yearFrom: string }) {
   const all = await ledgers(o.yearFrom, o.to);
@@ -317,16 +393,7 @@ export async function checkBooks(o: { from: string; to: string; yearFrom: string
   report("Same supplier bill number used more than once", groupBy(list.filter((v) => v.reference && partyOf(v)?.group === "Sundry Creditors" && !/payment|journal/i.test(v.type)), (v) => `${low(v.party)}|${low(v.reference)}`).map((g) => ({ reference: g[0].reference, vouchers: g.map(label) })));
   report("Same voucher number used more than once", groupBy(list.filter((v) => v.number), (v) => `${low(v.type)}|${low(v.number)}`).map((g) => g.map(label)));
 
-  const gaps: unknown[] = [];
-  for (const type of new Set(list.map((v) => v.type))) {
-    const parts = list.filter((v) => v.type === type).map((v) => /^(.*?)(\d+)$/.exec(v.number)).filter((m): m is RegExpExecArray => !!m);
-    for (const prefix of new Set(parts.map((m) => m[1]))) {
-      const nums = [...new Set(parts.filter((m) => m[1] === prefix).map((m) => Number(m[2])))].sort((a, b) => a - b);
-      const missing: number[] = [];
-      for (let i = 1; i < nums.length; i++) for (let n = nums[i - 1] + 1; n < nums[i] && missing.length < 30 && nums[i] - nums[i - 1] < 200; n++) missing.push(n);
-      if (missing.length) gaps.push({ type, missing: missing.map((n) => `${prefix}${n}`) });
-    }
-  }
+  const gaps = [...new Set(list.map((v) => v.type))].flatMap((type) => missingNumbers(list.filter((v) => v.type === type).map((v) => v.number)).map((missing) => ({ type, missing })));
   report("Missing numbers in a series (deleted, cancelled or never used)", gaps);
 
   const used = new Set(list.flatMap((v) => v.entries.map((e) => low(e.ledger))));

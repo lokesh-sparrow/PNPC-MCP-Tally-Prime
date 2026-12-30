@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { hasMoved, locateTally, tallyAddress, tallyRequest, tallyRequestText, parseTallyResponse, buildCollectionXml, TallyConnectionError, TALLY_URL, CollectionField } from "./tally.js";
+import { addressOf, hasMoved, seenAt, locateTally, tallyAddress, tallyRequest, tallyRequestText, parseTallyResponse, buildCollectionXml, TallyConnectionError, TALLY_URL, CollectionField } from "./tally.js";
 import { cleanTallyResult, extractRecords } from "./clean.js";
 import { render } from "./templates.js";
 import { syncAll, syncVouchers, syncVoucherItems, syncVoucherLedgerEntries, runSql, cacheProfitAndLoss, cacheStockSummary, cacheBalanceSheet, cacheTrialBalance, cacheVatSummary, cacheGstSummary, clearCache, setKnownCompany } from "./db.js";
 import { readAuditLog, summarizeAuditLog, auditLogPath, setActiveCompany } from "./audit.js";
 import { checkPermission, getPermissionStatus } from "./permissions.js";
 import { toolText, fieldText } from "./brief.js";
-import { lostFields, notKept } from "./kept.js";
+import { lostFields, notKept, notKeptIn } from "./kept.js";
 import { Assignment, assignCostCentres, setCostCentresOn } from "./costcentres.js";
 import { listChanges, undoChanges } from "./changes.js";
 import { gstReturn } from "./gst.js";
@@ -15,13 +15,13 @@ import { matchStatement, profitBreakdown, settleBills, Settlement, statementOfAc
 import { asText, balanceSheet, bills, monthly, ratios, receiptsAndPayments, trialBalance } from "./statements.js";
 import { companyCurrencies, currencyNote, findCurrency, inCurrency, label, moneyPlaces, pending, worldCurrency } from "./currency.js";
 import { validateArgs } from "./validate.js";
-import { normalizeDateArgs, normalizeDate } from "./dates.js";
-import { addNote, notes, sentWrite, chooseCompany, choosePeriod, requestCompany, sessionCompany, requestPeriod, financialYear, runForCompany, wantedGuid, withGuid, rememberSavedId, savedId } from "./context.js";
+import { markDates, normalizeDateArgs, normalizeDate } from "./dates.js";
+import { isShared, addNote, rememberGodowns, godownThere, notes, sentWrite, chooseCompany, choosePeriod, requestCompany, sessionCompany, requestPeriod, financialYear, runForCompany, wantedGuid, withGuid, rememberSavedId, savedId } from "./context.js";
 import { objectQuery, objectsIn, voucherHeaders, voucherLines, voucherItems, voucherNumbersOn, ledgerMovements, nameIs, tdlText, ReadRequest } from "./reads.js";
-import { childNodes, childText, unescapeXml, keepVoucherDetails, keepDatedVersions, voucherDetails, linesToKeep, linesWithBankDate } from "./preserve.js";
-import { laterInSeries, nextNumber, alreadyPosted } from "./numbering.js";
+import { childNodes, childText, looksLikeTax, unescapeXml, keepVoucherDetails, keepDatedVersions, keepNamedLists, newPartyHeader, voucherDetails, voucherFigures, linesToKeep, linesWithBankDate } from "./preserve.js";
+import { laterInSeries, nextNumber, alreadyPosted, yearOf } from "./numbering.js";
 import { billAgeing, bankReconciliation, vatReturn, checkBooks, iso } from "./analysis.js";
-import { precheckWrite, missingMasters } from "./precheck.js";
+import { listObjects, precheckWrite, missingMasters } from "./precheck.js";
 
 const FIND = {
   text: { type: "string", description: "Words anywhere on the voucher: narration, party, ledger, bill, cheque number, reference." },
@@ -42,7 +42,7 @@ export const tools = [
       "fuzzy-ranked shortlist of the closest-matching ledger names — useful when you have a rough or partial " +
       "name (e.g. from a client document) and need Tally's exact spelling before creating a voucher or a new " +
       "ledger, without pulling and scanning the entire ledger list yourself. Matches on exact/prefix/substring, " +
-      "then falls back to a loose in-order character match for abbreviations and typos (e.g. 'vro' finds 'VRO " +
+      "then falls back to a loose in-order character match for abbreviations and typos (e.g. 'acme' finds 'ACME " +
       "Technology'). Returns at most the top 20 matches, ranked best first; an empty result means create the " +
       "ledger — nothing close enough exists yet. COSTCENTRESAPPLICABLE says whether the ledger accepts a cost " +
       "centre at all. Each ledger includes VATTINNUMBER, VATDEALERTYPE, STATE, and " +
@@ -554,7 +554,7 @@ export const tools = [
       "Either pass debitLedger/creditLedger/amount for a simple 2-leg voucher, or pass 'entries' " +
       "for a voucher with 3+ lines (e.g. one payment split across several expense ledgers). " +
       "Normally omit voucherNumber and let Tally auto-number — but if Tally's numbering series doesn't pick up " +
-      "correctly (confirmed live: a company on a 'PNPC/2026/...' series silently restarted from '1' instead of " +
+      "correctly (confirmed live: a company on a 'INV/2026/...' series silently restarted from '1' instead of " +
       "continuing it), pass voucherNumber explicitly to force the value you want; check get_vouchers for the " +
       "correct next number first.",
     inputSchema: {
@@ -634,7 +634,7 @@ export const tools = [
           items: { type: "string" },
           description:
             "Additional description lines for the debit leg — Tally's built-in 'Provide Additional Descriptions for Ledgers' " +
-            "text shown in italics under that ledger line (one array entry per line, e.g. ['For ABC Trading and', 'XYZ Trading']). Optional.",
+            "text shown in italics under that ledger line (one array entry per line, e.g. ['For Alpha Trading and', 'Beta Trading']). Optional.",
         },
         creditDescription: {
           type: "array",
@@ -3279,14 +3279,17 @@ export const tools = [
       "Take back changes this connector made: an edited or cancelled voucher becomes what it was, a deleted one is put back, a new one is removed. Show the user which ones first (list_changes).",
     inputSchema: {
       type: "object",
-      properties: { ids: { type: "array", items: { type: "string" }, description: "From list_changes." } },
+      properties: {
+        ids: { type: "array", items: { type: "string" }, description: "From list_changes." },
+        overwriteLaterEdits: { type: "boolean", description: "Undo although the voucher was edited in Tally afterwards. That edit is lost: only when the user has been told and agrees." },
+      },
       required: ["ids"],
     },
   },
   {
     name: "cancel_voucher",
     description:
-      "Cancel a voucher: it keeps its number and date but no longer affects the books. Use this rather than delete_voucher for an issued invoice, so the number series has no gap. It can't be undone here, so confirm with the user first.",
+      "Cancel a voucher: it keeps its number and date but no longer affects the books. Use this rather than delete_voucher for an issued invoice, so the number series has no gap. Confirm with the user first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3494,6 +3497,7 @@ function shorten(tool: string, schema: any, model: any, field = ""): void {
 {
   const full = new Map(tools.map((t) => [t.name, structuredClone(t.inputSchema) as any]));
   for (const tool of tools) {
+    markDates(tool.inputSchema as Parameters<typeof markDates>[0]);
     const model =
       tool.name === "create_vouchers_batch" ? { properties: { vouchers: { items: full.get("create_voucher") } } }
       : tool.name.startsWith("update_") ? full.get(tool.name.replace("update_", "create_"))
@@ -3680,9 +3684,10 @@ function bankLine(bank: BankInput | undefined, voucherDate: string) {
   const date = bank.instrumentDate ? normalizeDate(bank.instrumentDate) : voucherDate;
   if (!date) throw new Error(`instrumentDate '${bank.instrumentDate}' isn't a real date — use DD-MM-YYYY.`);
   if (!bank.transactionType) throw new Error("bank.transactionType is required, e.g. 'Cheque' or 'e-Fund Transfer'.");
+  // An empty bank date takes the one that is there off.
   const bankDate = bank.bankDate ? normalizeDate(bank.bankDate) : undefined;
   if (bankDate === null) throw new Error(`bankDate '${bank.bankDate}' isn't a real date — use DD-MM-YYYY.`);
-  return { ...bank, bankDate: bankDate?.split("-").reverse().join(""), tallyDate: voucherDate.split("-").reverse().join(""), instrumentDate: date.split("-").reverse().join(""), dateGiven: !!bank.instrumentDate };
+  return { ...bank, bankDate: bank.bankDate === "" ? "" : bankDate?.split("-").reverse().join(""), tallyDate: voucherDate.split("-").reverse().join(""), instrumentDate: date.split("-").reverse().join(""), dateGiven: !!bank.instrumentDate };
 }
 
 // Blank lines are dropped: a line with no text has nothing to show in Tally
@@ -3698,6 +3703,11 @@ function bankSideOf(voucherType: string | undefined): "debit" | "credit" {
   if (/receipt/i.test(voucherType ?? "")) return "debit";
   throw new Error("bankDetails works with Payment and Receipt vouchers. For others, pass 'entries' with 'bank' on the bank's own line.");
 }
+
+const SIDE_FIELDS = [
+  "debitLedger", "creditLedger", "amount", "debitBillName", "debitBillType", "creditBillName", "creditBillType",
+  "debitCostCentre", "creditCostCentre", "debitDescription", "creditDescription",
+];
 
 function buildVoucherEntries(args: {
   debitLedger?: string;
@@ -3722,13 +3732,21 @@ function buildVoucherEntries(args: {
   if (args.bankDetails && args.entries?.length) {
     throw new Error("With 'entries', give the cheque or transfer details as 'bank' on the bank's own line.");
   }
+  const kind = (type: string | undefined, name: string | undefined, ledger: string | undefined) => {
+    if (type && !name && type !== "On Account") throw new Error(`Nothing was sent to Tally: '${ledger}' has the bill type '${type}' but no bill name.`);
+  };
+  kind(args.debitBillType, args.debitBillName, args.debitLedger);
+  kind(args.creditBillType, args.creditBillName, args.creditLedger);
+  for (const e of args.entries ?? []) kind(e.billType, e.billName, e.ledgerName);
   if (args.entries?.length) {
+    const unused = SIDE_FIELDS.filter((f) => (args as Record<string, unknown>)[f] !== undefined);
+    if (unused.length) throw new Error(`Nothing was sent to Tally: with 'entries', ${unused.join(", ")} would be ignored. Put these on the lines themselves.`);
     const money = (e: VoucherEntryInput) => (e.currency ? { currency: e.currency, rate: e.exchangeRate } : { currency: args.currency, rate: args.exchangeRate });
     const total = (type: string) => args.entries!.filter((e) => e.type === type).reduce((s, e) => s + e.amount * (money(e).currency ? money(e).rate ?? 1 : 1), 0);
     const debitTotal = total("debit");
     const creditTotal = total("credit");
     const foreign = args.entries.some((e) => money(e).currency);
-    if (Math.abs(debitTotal - creditTotal) > (foreign ? 0.01 * args.entries.length : 0.01)) {
+    if (Math.abs(debitTotal - creditTotal) > (foreign ? 0.01 * args.entries.length : 0.0005)) {
       throw new Error(
         `Voucher entries do not balance: debits total ${debitTotal}, credits total ${creditTotal}. Tally requires double-entry balance.` +
           (foreign ? " These are the values in the company's own currency; an exchange difference needs its own line." : "")
@@ -3741,7 +3759,7 @@ function buildVoucherEntries(args: {
       billName: e.billName,
       billType: e.billType ?? "New Ref",
       costCentre: e.costCentre,
-      costCategory: e.costCategory ?? "Primary Cost Category",
+      costCategory: e.costCategory ?? args.costCategory ?? "Primary Cost Category",
       description: cleanDescription(e.description),
       bank: bankLine(e.bank, args.date ?? ""),
     }));
@@ -3864,7 +3882,7 @@ async function fetchVoucherXml(voucherType: string, voucherNumber: string, date:
   return found[0][1];
 }
 
-async function fetchMasterXml(type: "Ledger" | "Stock Item", name: string): Promise<string> {
+async function fetchMasterXml(type: "Ledger" | "Stock Item" | "Voucher Type", name: string): Promise<string> {
   const text = await tallyRequestText(
     render("master-full.xml.njk", { type, filter: nameIs(name) })
   );
@@ -3879,9 +3897,10 @@ async function fetchMasterXml(type: "Ledger" | "Stock Item", name: string): Prom
 async function prepareVoucherUpdate<T extends Parameters<typeof updateVoucherXml>[0]>(input: T): Promise<T> {
   const args = { ...input };
   if (!hasVoucherLines(args)) {
-    if (args.voucherCostCentre || args.mode || args.partyLedger) {
-      throw new Error("mode, partyLedger and voucherCostCentre need the voucher's lines passed as well, as 'entries'.");
-    }
+    const needLines = [...SIDE_FIELDS, "voucherCostCentre", "mode", "partyLedger", "bankDetails", "currency", "exchangeRate", "costCategory"].filter(
+      (f) => (args as Record<string, unknown>)[f] !== undefined
+    );
+    if (needLines.length) throw new Error(`Nothing was changed: ${needLines.join(", ")} need the voucher's lines passed as well, as 'entries'.`);
     return args;
   }
   const existing = await fetchVoucherXml(args.voucherType, args.voucherNumber, args.date);
@@ -3968,6 +3987,9 @@ type PartyDetails = {
   country?: string;
   vatDealerType?: string;
   trn?: string;
+  gstin?: string;
+  gstRegistrationType?: string;
+  pincode?: string;
 };
 
 // When an invoice is entered by hand in Accounting Invoice mode, Tally copies
@@ -3988,6 +4010,9 @@ async function resolvePartyDetails(mode: string | undefined, partyLedger: string
       { name: "COUNTRY", expression: "$CountryName" },
       { name: "VATDEALERTYPE", expression: 'if $$IsEmpty:$VATDealerType then "" else $VATDealerType' },
       { name: "TRN", expression: 'if $$IsEmpty:$VATTINNumber then "" else $VATTINNumber' },
+      { name: "GSTIN", expression: 'if $$IsEmpty:$PartyGSTIN then "" else $PartyGSTIN' },
+      { name: "GSTREGISTRATIONTYPE", expression: 'if $$IsEmpty:$GSTRegistrationType then "" else $GSTRegistrationType' },
+      { name: "PINCODE" },
     ],
     [{ name: "FilterName", expression: nameIs(partyLedger) }]
   );
@@ -4006,6 +4031,9 @@ async function resolvePartyDetails(mode: string | undefined, partyLedger: string
     country: text(row.COUNTRY) || undefined,
     vatDealerType,
     trn: vatDealerType === "Regular" ? text(row.TRN) || undefined : undefined,
+    gstin: text(row.GSTIN) || undefined,
+    gstRegistrationType: text(row.GSTREGISTRATIONTYPE) || undefined,
+    pincode: text(row.PINCODE) || undefined,
   };
 }
 
@@ -4050,7 +4078,7 @@ function createVoucherXml(args: {
     tallyDate: args.date.split("-").reverse().join(""),
     voucherNumber: args.voucherNumber,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     narration: args.narration ?? "",
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -4160,9 +4188,25 @@ function createVouchersBatchXml(vouchers: ReturnType<typeof buildVoucherBatchEnt
 // narration), this can't tell them apart — create_vouchers_batch's own
 // validation catches that before anything is sent.
 async function verifyVouchersBatchBulk(
-  items: { voucherType: string; narration: string; date: string }[]
-): Promise<Set<string>> {
-  if (items.length === 0) return new Set();
+  items: { voucherType: string; narration: string; date: string }[],
+  before: Set<string>
+): Promise<Map<string, string>> {
+  const confirmed = new Map<string, string>();
+  const [first, last] = datesOf(items);
+  // One that was there before the batch was sent is another voucher.
+  const rows = (await headersBetween(first, last)).filter((r) => !before.has(String(r.GUID)));
+  const text = (v: unknown) => String(v ?? "").trim().toLowerCase();
+  for (const it of items) {
+    const row = rows.find((r) => text(r.VOUCHER_TYPE) === text(it.voucherType) && text(r.NARRATION) === text(it.narration));
+    if (row) confirmed.set(`${it.voucherType}|${it.narration}|${it.date}`, String(row.GUID));
+  }
+  return confirmed;
+}
+
+const headersBetween = async (from: string, to: string) =>
+  extractRecords(await tallyRequest(voucherHeaders(toTallyActionDate(from), toTallyActionDate(to), true))) as { GUID?: unknown; VOUCHER_TYPE?: unknown; NARRATION?: unknown }[];
+
+function datesOf(items: { date: string }[]): [string, string] {
   const toIso = (ddmmyyyy: string) => {
     const [dd, mm, yyyy] = ddmmyyyy.split("-");
     return `${yyyy}-${mm}-${dd}`;
@@ -4182,16 +4226,7 @@ async function verifyVouchersBatchBulk(
       maxItem = it;
     }
   }
-  const xml = voucherHeaders(toTallyActionDate(minItem.date), toTallyActionDate(maxItem.date), true);
-  const rows = extractRecords(await tallyRequest(xml)) as { VOUCHER_TYPE?: string; NARRATION?: string }[];
-  const present = new Set(rows.map((r) => `${r.VOUCHER_TYPE}|${String(r.NARRATION ?? "").trim()}`));
-  const confirmed = new Set<string>();
-  for (const it of items) {
-    if (present.has(`${it.voucherType}|${it.narration.trim()}`)) {
-      confirmed.add(`${it.voucherType}|${it.narration}|${it.date}`);
-    }
-  }
-  return confirmed;
+  return [minItem.date, maxItem.date];
 }
 
 // Omitting godown on an inventory line doesn't just leave it blank — the
@@ -4205,27 +4240,16 @@ async function verifyVouchersBatchBulk(
 // does NOT — silently guessing one would misallocate stock into the wrong
 // physical location while reporting success. So: 0 godowns → leave unset
 // (no inventory/location feature at all), 1 → use it, 2+ → refuse and make
-// the caller specify. Godowns rarely change mid-session, so this is cached
-// once per session the same way the SQL cache elsewhere in this file is —
-// but a different company can have a completely different godown list, so
-// set_company drops this cache on every switch (confirmed live: without
-// that, a session that queries godowns in one company and then switches
-// would keep serving the first company's stale list under the new one).
-const godownNames = new Map<string, string[]>();
+// the caller specify. The list is kept
+// no longer than one call: a second godown made meanwhile must be noticed.
 async function getGodownNames(): Promise<string[]> {
-  const company = requestCompany();
-  const known = company && godownNames.get(company);
-  if (known) return known;
   const xml = buildCollectionXml("Godown", [{ name: "NAME" }]);
   const rows = extractRecords(await tallyRequest(xml)) as { NAME?: string }[];
-  const names = rows.map((r) => String(r.NAME)).filter(Boolean);
-  if (company) godownNames.set(company, names);
-  return names;
+  return rows.map((r) => String(r.NAME)).filter(Boolean);
 }
 
-async function resolveGodown(godown: string | undefined, itemLabel: string): Promise<string | undefined> {
+function resolveGodown(godown: string | undefined, itemLabel: string, godowns: string[]): string | undefined {
   if (godown) return godown;
-  const godowns = await getGodownNames();
   if (godowns.length === 0) return undefined;
   if (godowns.length === 1) return godowns[0];
   throw new Error(
@@ -4235,7 +4259,8 @@ async function resolveGodown(godown: string | undefined, itemLabel: string): Pro
 }
 
 async function resolveGodownsForLines<T extends { godown?: string; stockItem: string }>(lines: T[]): Promise<T[]> {
-  return Promise.all(lines.map(async (line) => ({ ...line, godown: await resolveGodown(line.godown, line.stockItem) })));
+  const godowns = lines.every((l) => l.godown) ? [] : await getGodownNames();
+  return lines.map((line) => ({ ...line, godown: resolveGodown(line.godown ?? godownThere(line.stockItem), line.stockItem, godowns) }));
 }
 
 type StockJournalLineInput = {
@@ -4279,7 +4304,7 @@ async function createDeliveryNoteXml(args: {
     partyAmount,
     voucherNumber: args.voucherNumber,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
     buyerCountry: args.buyerCountry,
@@ -4300,7 +4325,7 @@ async function updateDeliveryNoteXml(
     items,
     partyAmount,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
     buyerCountry: args.buyerCountry,
@@ -4333,7 +4358,7 @@ async function createReceiptNoteXml(args: {
     partyAmount,
     voucherNumber: args.voucherNumber,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     supplierTrn: args.supplierTrn,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -4355,7 +4380,7 @@ async function updateReceiptNoteXml(
     items,
     partyAmount,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     supplierTrn: args.supplierTrn,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -4795,6 +4820,9 @@ type InvoiceItemInput = {
   description?: string[];
 };
 
+// Half a fils goes up, also where a computer holds 0.145 as 0.14499999.
+export const toMoney = (n: number, unit: number): number => (Math.sign(n) * Math.round(Math.abs(n) * unit + 1e-6)) / unit;
+
 async function computeInvoiceLines(
   items: InvoiceItemInput[],
   defaultVatLedger: string | undefined,
@@ -4807,6 +4835,12 @@ async function computeInvoiceLines(
       throw new Error(`Item '${item.stockItem}': vatRatePercent is required when vatLedger is set on an item.`);
     }
   }
+  const untaxed = items.find((i) => i.vatRatePercent && !(i.vatLedger ?? defaultVatLedger));
+  if (untaxed || (defaultVatRatePercent && !defaultVatLedger && !items.some((i) => i.vatLedger))) {
+    throw new Error("Nothing was sent to Tally: vatRatePercent was given without vatLedger, so no VAT would be posted. Pass the VAT/GST ledger too.");
+  }
+  const { billName, billType } = voucher as { billName?: string; billType?: string };
+  if (billType && !billName && billType !== "On Account") throw new Error(`Nothing was sent to Tally: billType '${billType}' needs a billName.`);
   if (defaultVatLedger && defaultVatRatePercent === undefined) {
     throw new Error("vatRatePercent is required when vatLedger is set.");
   }
@@ -4818,7 +4852,7 @@ async function computeInvoiceLines(
     return {
       ...item,
       description: cleanDescription(item.description),
-      amount: Math.round(discounted * unit) / unit,
+      amount: toMoney(discounted, unit),
       batchName: item.batchName ?? "Primary Batch",
     };
   });
@@ -4837,10 +4871,10 @@ async function computeInvoiceLines(
   const taxGroups = [...groups.values()].map((g) => ({
     vatLedger: g.vatLedger,
     vatRatePercent: g.vatRatePercent,
-    vatAmount: Math.round(g.netAmount * (g.vatRatePercent / 100) * unit) / unit,
+    vatAmount: toMoney((g.netAmount * g.vatRatePercent) / 100, unit),
   }));
   const totalVat = taxGroups.reduce((s, g) => s + g.vatAmount, 0);
-  const partyAmount = Math.round((netTotal + totalVat) * unit) / unit;
+  const partyAmount = toMoney(netTotal + totalVat, unit);
 
   return { items: computedItems, taxGroups, partyAmount };
 }
@@ -4878,7 +4912,7 @@ async function createSalesInvoiceXml(args: {
     billType: args.billType ?? "New Ref",
     voucherNumber: args.voucherNumber,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     buyerName: args.buyerName,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -4920,7 +4954,7 @@ async function createPurchaseInvoiceXml(args: {
     billName: args.billName,
     billType: args.billType ?? "New Ref",
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     supplierTrn: args.supplierTrn,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -4961,7 +4995,7 @@ async function createCreditNoteXml(args: {
     partyAmount,
     taxGroups,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     buyerName: args.buyerName,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -5004,7 +5038,7 @@ async function createDebitNoteXml(args: {
     partyAmount,
     taxGroups,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     supplierTrn: args.supplierTrn,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -5033,7 +5067,7 @@ async function updateSalesInvoiceXml(
     billName: args.billName,
     billType: args.billType ?? "New Ref",
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     buyerName: args.buyerName,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -5059,7 +5093,7 @@ async function updatePurchaseInvoiceXml(
     billName: args.billName,
     billType: args.billType ?? "New Ref",
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     supplierTrn: args.supplierTrn,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -5085,7 +5119,7 @@ async function updateCreditNoteXml(
     billName: args.billName,
     billType: args.billType ?? "Agst Ref",
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     buyerName: args.buyerName,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -5111,7 +5145,7 @@ async function updateDebitNoteXml(
     billName: args.billName,
     billType: args.billType ?? "Agst Ref",
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     supplierTrn: args.supplierTrn,
     buyerTrn: args.buyerTrn,
     buyerState: args.buyerState,
@@ -5145,6 +5179,8 @@ function createUnitXml(args: {
   additionalUnit?: string;
   conversion?: number;
 }): string {
+  // The same word twice adds nothing, and Tally rejects it.
+  if (args.formalName?.trim().toLowerCase() === args.symbol.trim().toLowerCase()) args = { ...args, formalName: undefined };
   if (args.baseUnit && (!args.additionalUnit || !args.conversion)) {
     throw new Error("additionalUnit and conversion are both required when baseUnit is set (compound unit).");
   }
@@ -5312,7 +5348,7 @@ function updateVoucherXml(args: {
     voucherType: args.voucherType,
     voucherNumber: args.voucherNumber,
     reference: args.reference,
-    referenceDate: args.referenceDate ? args.referenceDate.split("-").reverse().join("") : undefined,
+    referenceDate: args.referenceDate?.split("-").reverse().join(""),
     tallyDate: args.date.split("-").reverse().join(""),
     narration: args.narration,
     buyerTrn: args.buyerTrn,
@@ -5516,6 +5552,21 @@ async function setBankDates(
     }
   }
   return JSON.stringify({ bank, saved: done.length, notSaved: failed.length, savedEntries: done, problems: failed }, null, 1);
+}
+
+// Voucher numbers start again with the financial year, which isn't always the day
+// the books begin.
+async function yearStartDate(): Promise<string> {
+  const rows = extractRecords(
+    await tallyRequest(
+      buildCollectionXml(
+        "Company",
+        [{ name: "STARTINGFROM", datatype: "date" }, { name: "BOOKSFROM", datatype: "date" }],
+        [{ name: "OnlyCurrent", expression: "$$IsEqual:$Name:##SVCurrentCompany" }]
+      )
+    )
+  ) as { STARTINGFROM?: unknown; BOOKSFROM?: unknown }[];
+  return String(rows[0]?.STARTINGFROM || rows[0]?.BOOKSFROM || "").replace(/-/g, "").trim();
 }
 
 async function booksStartDate(): Promise<string> {
@@ -5902,10 +5953,26 @@ type PendingWrite = {
   company: string;
   description: string;
   xml: string;
+  // Tally's own change mark of what is to be edited, when the preview was made.
+  stamp?: string;
   expiresAt: number;
 };
 const pendingWrites = new Map<string, PendingWrite>();
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
+
+async function changeMark(toolName: string, args: Record<string, unknown>): Promise<string | undefined> {
+  const a = args as any;
+  const type = a.voucherType ?? UPDATES_TYPE[toolName];
+  if (/^(update|delete|cancel)_/.test(toolName) && type && a.voucherNumber && a.date) {
+    const date = normalizeDate(String(a.date)) ?? String(a.date);
+    return childText(await fetchVoucherXml(String(type), String(a.voucherNumber), date), "ALTERID");
+  }
+  const master = toolName === "update_stock_item" ? (["Stock Item", a.name] as const)
+    : toolName === "set_bill_of_materials" ? (["Stock Item", a.stockItem] as const)
+    : toolName === "create_ledger" && a.oldName ? (["Ledger", a.oldName] as const)
+    : undefined;
+  return master && childText(await fetchMasterXml(master[0], String(master[1])), "ALTERID");
+}
 
 async function currentCompany(): Promise<string> {
   const rows = extractRecords(
@@ -5951,7 +6018,26 @@ async function masterExists(type: string, name: string): Promise<string | undefi
 }
 
 // Checks made before any write goes out, direct or previewed.
+// An edit that names no godown leaves the goods where they are. Only for items
+// the voucher has as many lines of as the edit does: a new line needs its godown.
+async function rememberWhereGoodsAre(toolName: string, a: any): Promise<void> {
+  const type = a.voucherType ?? UPDATES_TYPE[toolName];
+  const without = (a.items ?? []).filter((i: any) => i?.stockItem && !i.godown);
+  if (!type || !a.voucherNumber || !a.date || without.length === 0 || /job_work/.test(toolName)) return;
+  // Not found: the edit itself says what is wrong.
+  const lines = childNodes(await fetchVoucherXml(String(type), String(a.voucherNumber), a.date).catch(() => "")).filter((n) => /^(ALL)?INVENTORYENTRIES\.LIST$/.test(n.tag));
+  const same = (x: string, y: unknown) => x.trim().toLowerCase() === String(y).trim().toLowerCase();
+  const there = new Map<string, string>();
+  for (const i of without) {
+    const old = lines.filter((n) => same(childText(n.inner, "STOCKITEMNAME"), i.stockItem));
+    const godown = old.flatMap((n) => childNodes(n.inner)).map((n) => (n.tag === "BATCHALLOCATIONS.LIST" ? childText(n.inner, "GODOWNNAME") : "")).find(Boolean);
+    if (godown && a.items.filter((x: any) => same(String(i.stockItem), x?.stockItem)).length <= old.length) there.set(String(i.stockItem).trim().toLowerCase(), godown);
+  }
+  rememberGodowns(there);
+}
+
 async function guardWrite(toolName: string, args: Record<string, unknown>): Promise<void> {
+  if (toolName.startsWith("update_")) await rememberWhereGoodsAre(toolName, args);
   const a = args as any;
   // Tally treats "create" on a name it already has as an overwrite and reports
   // success — confirmed live, a ledger's opening balance went from -500 to 0.
@@ -5980,6 +6066,7 @@ async function guardWrite(toolName: string, args: Record<string, unknown>): Prom
   }
   if (toolName === "delete_stock_item" || toolName === "delete_master") {
     const kind = toolName === "delete_stock_item" ? "Stock Item" : MASTER_COLLECTION_TYPES[String(a.collection).toUpperCase().replace(/\s+/g, "")];
+    if (!kind) throw new Error(`Nothing was deleted: '${a.collection}' isn't a kind of master (use one of: ${[...new Set(Object.values(MASTER_COLLECTION_TYPES))].join(", ")}).`);
     const missing = kind ? await missingMasters(kind, toolName === "delete_stock_item" ? [a.name] : a.names) : [];
     if (missing.length > 0) {
       throw new Error(`Nothing was deleted: ${kind} ${missing.map((n) => `'${n}'`).join(", ")} was not found in Tally — check the exact name.`);
@@ -6046,19 +6133,22 @@ async function numberNewVoucher(toolName: string, args: Record<string, unknown>,
     return xml;
   }
   await assertNotRepeated(type, date, made[1], args.allowRepeat);
-  const number = await nextNumber(type, date, (await booksStartDate()).replace(/-/g, ""));
+  // Numbers given to previews that are still waiting are taken too.
+  const waiting = [...pendingWrites.values()].filter((p) => p.company === requestCompany() && p.expiresAt > Date.now() && childText(/<VOUCHER [^>]*>([^]*?)<\/VOUCHER>/.exec(p.xml)?.[1] ?? "", "VOUCHERTYPENAME") === type);
+  const number = await nextNumber(type, date, await yearStartDate(), new Set(waiting.map((p) => String(p.args.voucherNumber ?? "")).filter(Boolean)));
   if (!number) {
     await warnOfRenumbering(type, date);
     return xml;
   }
   args.voucherNumber = number;
-  return xml.replace(/<\/DATE>/, () => `</DATE><VOUCHERNUMBER>${number}</VOUCHERNUMBER>`);
+  const text = number.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  return xml.replace(/<\/DATE>/, () => `</DATE><VOUCHERNUMBER>${text}</VOUCHERNUMBER>`);
 }
 
 // Tally keeps an automatically numbered series in date order: a voucher added or
 // removed in the middle gives every later one a new number (seen live).
 async function warnOfRenumbering(type: string, date: string): Promise<void> {
-  const later = await laterInSeries(type, date, (await booksStartDate()).replace(/-/g, ""));
+  const later = await laterInSeries(type, date, await yearStartDate());
   if (later > 0) {
     addNote(
       `${later} later ${type} voucher${later > 1 ? "s" : ""} in this year may have a new number now, because Tally numbers this type by date. ` +
@@ -6089,7 +6179,7 @@ async function finalizeWriteXml(toolName: string, args: Record<string, unknown>,
   const numbered = await numberNewVoucher(toolName, args, await inCurrency(xml, whole));
   if (toolName === "delete_voucher") await warnOfRenumbering(String(args.voucherType), compactDay(String(args.date)));
   const ready = markOptional(await keepUnmentioned(toolName, args, numbered), args.optional);
-  await precheckWrite(ready, await booksStartDate());
+  await precheckWrite(ready, await booksStartDate(), await yearStartDate());
   return targetById(ready, args.voucherNumber);
 }
 
@@ -6108,6 +6198,12 @@ async function keepUnmentioned(toolName: string, args: Record<string, unknown>, 
       : "";
     return keepDatedVersions(cess ? xml.replace("</STATEWISEDETAILS.LIST>", () => `${cess}</STATEWISEDETAILS.LIST>`) : xml, now, "GSTDETAILS.LIST", !!a.gstDetailsApplicableFrom);
   }
+  if (toolName === "set_bill_of_materials") {
+    return keepNamedLists(xml, await fetchMasterXml("Stock Item", a.stockItem), "MULTICOMPONENTLIST.LIST", "COMPONENTLISTNAME");
+  }
+  if (toolName === "create_voucher_type" && a.oldName) {
+    return keepNamedLists(xml, await fetchMasterXml("Voucher Type", a.oldName), "VOUCHERNUMBERSERIES.LIST", "NAME");
+  }
   if (!toolName.startsWith("update_")) return xml;
   const type = /<VOUCHER [^>]*VCHTYPE="([^"]*)"/.exec(xml)?.[1];
   if (!type) return xml;
@@ -6123,22 +6219,41 @@ async function keepUnmentioned(toolName: string, args: Record<string, unknown>, 
     note(e.ledgerName, "costCentre", e.costCentre);
     note(e.ledgerName, "billName", e.billName);
     note(e.ledgerName, "description", e.description);
+    if (e.billType === "On Account" && !e.billName) note(e.ledgerName, "billName", "");
   }
   for (const side of ["debit", "credit"]) {
     note(a[`${side}Ledger`], "costCentre", a[`${side}CostCentre`]);
     note(a[`${side}Ledger`], "description", a[`${side}Description`]);
+    note(a[`${side}Ledger`], "billName", a[`${side}BillType`] === "On Account" ? a[`${side}BillName`] ?? "" : a[`${side}BillName`]);
   }
-  note(a.partyLedger, "billName", a.billName);
+  note(a.partyLedger, "billName", a.billType === "On Account" ? a.billName ?? "" : a.billName);
   for (const i of a.items ?? []) note(i.stockItem, "description", i.description);
-  const given = JSON.stringify(args);
+  const typed = [
+    ...(a.entries ?? []).filter((e: any) => e.billType).map((e: any) => e.ledgerName),
+    a.debitBillType && a.debitLedger, a.creditBillType && a.creditLedger, a.billType && a.partyLedger,
+  ];
   const schema = JSON.stringify(tools.find((t) => t.name === toolName)?.inputSchema ?? {});
-  return keepVoucherDetails(xml, await fetchVoucherXml(unescapeXml(type), String(a.voucherNumber), a.date), {
+  const existing = await fetchVoucherXml(unescapeXml(type), String(a.voucherNumber), a.date);
+  // "Tax Filing Fees" is income, not a tax.
+  const taxNamed = a.vatLedger !== undefined || (a.items ?? []).some((i: any) => i?.vatLedger)
+    ? [...new Set(childNodes(existing).filter((n) => /LEDGERENTRIES\.LIST$/.test(n.tag)).map((n) => childText(n.inner, "LEDGERNAME")).filter(looksLikeTax))]
+    : [];
+  const notTax = taxNamed.length ? await listObjects("Ledger", "Name", `$IsRevenue AND (${taxNamed.map(nameIs).join(" OR ")})`) : [];
+  const kept = keepVoucherDetails(xml, existing, {
+    notTax: new Set(notTax.map((l) => l.name.toLowerCase())),
     cleared,
     canSetDiscount: schema.includes('"discountPercent"'),
-    discountGiven: given.includes('"discountPercent"'),
-    batchGiven: given.includes('"batchName"'),
+    items: Object.values(args).filter(Array.isArray).flat().filter((i) => i?.stockItem),
+    billTypeGiven: new Set(typed.filter(Boolean).map((l) => String(l).toLowerCase())),
+    taxRemoved: a.vatLedger === "",
     isItemTool: toolName !== "update_voucher",
   });
+  const was = childText(existing, "PARTYLEDGERNAME");
+  const now = childText(/<VOUCHER [^>]*>([^]*)<\/VOUCHER>/.exec(xml)?.[1] ?? "", "PARTYLEDGERNAME");
+  if (!was || !now || was.toLowerCase() === now.toLowerCase()) return kept;
+  addNote(`The party was changed from '${was}' to '${now}', so its name, address and tax number now come from the new ledger. Check the place of supply too.`);
+  const party = await resolvePartyDetails("Accounting Invoice", now);
+  return newPartyHeader(kept, existing, party!, /purchase|debit_note|receipt_note|rejections_out|work_out/.test(toolName));
 }
 
 function prunePendingWrites(): void {
@@ -6149,7 +6264,7 @@ function prunePendingWrites(): void {
 }
 
 // Ranks how well a rough/partial name matches a real ledger name — for
-// get_ledgers' optional query param, so "VRO" or "vro tech" finds "VRO
+// get_ledgers' optional query param, so "ACME" or "acme tech" finds "ACME
 // Technology" without needing the exact spelling. Higher is a better match;
 // 0 means no match at all. Dependency-free by design, matching this
 // project's other small self-contained helpers.
@@ -6169,7 +6284,7 @@ function fuzzyScore(query: string, candidate: unknown): number {
   if (qTokens.length > 1 && qTokens.every((t) => c.includes(t))) return 65;
   // Subsequence match: every character of the query appears in candidate, in
   // order (not necessarily adjacent) — catches abbreviations/typos loose
-  // substring matching misses, e.g. "vrotech" against "VRO Technology".
+  // substring matching misses, e.g. "acmetech" against "ACME Technology".
   let qi = 0;
   for (let ci = 0; ci < c.length && qi < q.length; ci++) {
     if (c[ci] === q[qi]) qi++;
@@ -6364,9 +6479,14 @@ async function openCompany(name: string): Promise<string> {
   const wanted = name.trim();
   const pick = (names: string[]) => names.find((n) => n === wanted) ?? names.find((n) => n.toLowerCase() === wanted.toLowerCase());
   let open: string[] = [];
+  const asked = tallyAddress();
   try {
     const rows = extractRecords(await tallyRequest(buildCollectionXml("Company", [{ name: "NAME" }]))) as { NAME: unknown }[];
     open = rows.map((r) => String(r.NAME));
+    const here = pick(open);
+    // It may have been in another window before: this one has it now.
+    if (here && tallyAddress() === asked) seenAt(here, asked);
+    else open = [];
   } catch (err) {
     if (!(err instanceof TallyConnectionError)) throw err;
     open = (await locateTally()).flatMap((f) => f.companies);
@@ -6434,7 +6554,12 @@ const WRITES = /^(match_|create_|update_|delete_|cancel_|edit_|undo_|settle_|ass
 // say, it is looked for, but a posting then has to say which company it is for.
 async function companyOnScreen(tool: string): Promise<string> {
   try {
-    if (!(hasMoved() && WRITES.test(tool))) return await currentCompany();
+    if (!(hasMoved() && WRITES.test(tool))) {
+      const asked = tallyAddress();
+      const name = await currentCompany();
+      if (tallyAddress() === asked) seenAt(name, asked);
+      return name;
+    }
     throw new TallyConnectionError("Tally isn't at the address in the settings.");
   } catch (err) {
     if (!(err instanceof TallyConnectionError)) throw err;
@@ -6450,7 +6575,21 @@ async function companyOnScreen(tool: string): Promise<string> {
   }
 }
 
-async function handleFor(name: string, args: Record<string, unknown>, asked: unknown): Promise<string> {
+// One change at a time, from its checks to its saving. Two together would both
+// find the same number free, or both find that the voucher isn't there yet.
+let lastChange: Promise<unknown> = Promise.resolve();
+function handleFor(name: string, args: Record<string, unknown>, asked: unknown): Promise<string> {
+  if (!WRITES.test(name) && name !== "preview_write") return handleNow(name, args, asked);
+  if (isShared() && !(typeof asked === "string" && asked.trim())) {
+    if (name === "confirm_write") return handleNow(name, args, asked);
+    throw new Error("Nothing was done: this server can be used by several people, so say which company this is for in 'company'.");
+  }
+  const mine = lastChange.then(() => handleNow(name, args, asked));
+  lastChange = mine.catch(() => undefined);
+  return mine;
+}
+
+async function handleNow(name: string, args: Record<string, unknown>, asked: unknown): Promise<string> {
   const wanted = typeof asked === "string" && asked.trim() ? asked : sessionCompany();
   try {
     const company = wanted ? await openCompany(wanted) : await companyOnScreen(name);
@@ -6458,7 +6597,7 @@ async function handleFor(name: string, args: Record<string, unknown>, asked: unk
     setActiveCompany(company);
     const { guid, ...rest } = args;
     const exact = guid ?? pendingWrites.get(String(args.previewId))?.guid ?? (args.args as { guid?: unknown } | undefined)?.guid;
-    return await runForCompany(company, period, () => runChecked(name, rest), exact ? String(exact) : undefined);
+    return await runForCompany(company, period, () => runChecked(name, rest), exact ? String(exact) : undefined, addressOf(company));
   } catch (err) {
     // The health check is there to explain exactly this kind of failure.
     if (name === "get_health_check") return runTool(name, args);
@@ -6475,26 +6614,34 @@ async function runChecked(name: string, args: Record<string, unknown>): Promise<
   if (!/^update_/.test(tool) || !a.voucherNumber || !a.date) return runTool(name, args);
   const type = String(a.voucherType ?? (UPDATES_TYPE[tool] || ""));
   if (!type) return runTool(name, args);
-  const read = () => fetchVoucherXml(type, String(a.voucherNumber), a.date).then(voucherDetails, () => null);
+  const read = () => fetchVoucherXml(type, String(a.voucherNumber), a.date).then((x) => ({ details: voucherDetails(x), figures: voucherFigures(x) }), () => null);
   const before = await read();
   const text = await runTool(name, args);
   if (!before || /^Failed/.test(text)) return text;
   const after = await read();
   if (!after) return text;
-  const left = [...after];
+  const left = [...after.details];
   // What the edit itself was asked to change isn't a loss.
   const asked = Object.entries({
     narration: a.narration, reference: a.reference, "reference date": a.referenceDate, "buyer name": a.buyerName,
     "buyer TRN": a.buyerTrn, "place of supply": a.placeOfSupplyEmirate, "cost centre box": a.voucherCostCentre,
   }).filter(([, value]) => value !== undefined).map(([what]) => `${what}: `);
-  const gone = before.filter((d) => !asked.some((what) => d.startsWith(what))).filter((d) => {
+  const gone = before.details.filter((d) => !asked.some((what) => d.startsWith(what))).filter((d) => {
     const at = left.indexOf(d);
     if (at >= 0) left.splice(at, 1);
     return at < 0;
   });
+  // Two identical lines are two: one of them may be the one that changed.
+  const only = (x: string[], y: string[]) => {
+    const rest = [...y];
+    return x.filter((f) => !rest.includes(f) || !rest.splice(rest.indexOf(f), 1));
+  };
+  const [out, came] = [only(before.figures, after.figures), only(after.figures, before.figures)];
+  const figures = out.length + came.length > 0 ? `\nLines that changed: ${out.join("; ") || "none"}. Now: ${came.join("; ") || "removed"}.` : "";
+  if (gone.length === 0 && figures) return `${text}${figures}\nChecked: its other details are still there. Confirm with the user that these line changes are what they asked for.`;
   if (gone.length === 0) return `${text}\nChecked: every detail the voucher had before this edit is still there${asked.length ? ", apart from what was changed" : ""}.`;
   return (
-    `${text}\nCHECK THIS WITH THE USER — on the voucher before this edit, not there now: ${gone.join("; ")}.` +
+    `${text}${figures}\nCHECK THIS WITH THE USER — on the voucher before this edit, not there now: ${gone.join("; ")}.` +
     (left.length ? ` New: ${left.join("; ")}.` : "")
   );
 }
@@ -7079,7 +7226,7 @@ async function runTool(
 
     case "delete_master": {
       const { collection, names } = args as { collection: string; names: string[] };
-      const xml = deleteMasterXml(collection.toUpperCase(), names);
+      const xml = deleteMasterXml(collection.toUpperCase().replace(/\s+/g, ""), names);
       const result = await tallyRequest(xml);
       const collectionType = masterCollectionType(collection);
       const results = await Promise.all(names.map((n) => verifyAbsence(collectionType, n)));
@@ -7156,8 +7303,12 @@ async function runTool(
       const partyCache = new Map<string, Promise<PartyDetails | undefined>>();
       const costCentreCache: CostCentreFlagCache = new Map();
       const booksFrom = await booksStartDate();
+      const yearStart = await yearStartDate();
       const batchNumbers = new Set<string>();
       const givenNumbers = new Map<string, Set<string>>();
+      for (const v of vouchers) {
+        if (v.voucherNumber) givenNumbers.set(v.voucherType, (givenNumbers.get(v.voucherType) ?? new Set()).add(String(v.voucherNumber)));
+      }
       for (const item of vouchers) {
         try {
           await assertBillWise("create_voucher", item);
@@ -7175,9 +7326,9 @@ async function runTool(
             await assertNotRepeated(item.voucherType, entry.tallyDate, inner, item.allowRepeat);
             const taken = givenNumbers.get(item.voucherType) ?? new Set<string>();
             givenNumbers.set(item.voucherType, taken);
-            entry.voucherNumber = await nextNumber(item.voucherType, entry.tallyDate, booksFrom.replace(/-/g, ""), taken);
+            entry.voucherNumber = await nextNumber(item.voucherType, entry.tallyDate, yearStart, taken);
           }
-          await precheckWrite(await createVouchersBatchXml([entry]), booksFrom);
+          await precheckWrite(await createVouchersBatchXml([entry]), booksFrom, yearStart);
           const key = `${item.voucherType}|${item.voucherNumber}`.toLowerCase();
           if (item.voucherNumber && batchNumbers.has(key)) {
             throw new Error(`Nothing was sent for this one: ${item.voucherType} number '${item.voucherNumber}' is given twice in this batch.`);
@@ -7219,15 +7370,20 @@ async function runTool(
       const chunks: (typeof valid)[] = [];
       for (let i = 0; i < valid.length; i += size) chunks.push(valid.slice(i, i + size));
 
-      const confirmed = new Set<string>();
-      const chunkReports: { chunkIndex: number; requested: number; postError: string | null; confirmedCount: number }[] = [];
+      const confirmed = new Map<string, string>();
+      const before = new Set(valid.length ? (await headersBetween(...datesOf(valid.map((v) => v.item)))).map((r) => String(r.GUID)) : []);
+      const ignored: { narration?: string; notSaved: string }[] = [];
+      const chunkReports: { chunkIndex: number; requested: number; postError: string | null; confirmedCount: number; checkError?: string }[] = [];
+      const unsure = new Set<unknown>();
+      let stopped = -1;
 
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
         let postError: string | null = null;
         try {
           const xml = await createVouchersBatchXml(chunk.map((c) => c.entry));
-          await tallyRequest(xml);
+          const said = await checkImportResult(await tallyRequest(xml));
+          if (/^Failed/.test(said)) postError = said.slice(0, 400);
         } catch (err) {
           // Deliberately not rethrown — a client-side error/timeout here does
           // not prove Tally didn't still create some or all of these
@@ -7237,16 +7393,41 @@ async function runTool(
           postError = err instanceof Error ? err.message : String(err);
         }
 
-        const bulkConfirmed = await verifyVouchersBatchBulk(
-          chunk.map((c) => ({ voucherType: c.item.voucherType, narration: c.item.narration!, date: c.item.date }))
-        );
-        for (const key of bulkConfirmed) confirmed.add(key);
-        chunkReports.push({ chunkIndex: i, requested: chunk.length, postError, confirmedCount: bulkConfirmed.size });
+        let bulkConfirmed = new Map<string, string>();
+        try {
+          bulkConfirmed = await verifyVouchersBatchBulk(
+            chunk.map((c) => ({ voucherType: c.item.voucherType, narration: c.item.narration!, date: c.item.date })),
+            before
+          );
+        } catch (err) {
+          // Sent, but not known whether it was saved: nothing more goes out after it.
+          for (const c of chunk) unsure.add(c);
+          stopped = i;
+          chunkReports.push({ chunkIndex: i, requested: chunk.length, postError, confirmedCount: 0, checkError: err instanceof Error ? err.message : String(err) });
+          break;
+        }
+        for (const [key, guid] of bulkConfirmed) confirmed.set(key, guid);
+        const posted = [];
+        for (const c of chunk) {
+          const guid = confirmed.get(`${c.item.voucherType}|${c.item.narration}|${c.item.date}`);
+          const inner = /<VOUCHER [^>]*>([^]*?)<\/VOUCHER>/.exec(await createVouchersBatchXml([c.entry]))?.[1] ?? "";
+          if (guid) posted.push({ id: parseInt(guid.split("-").pop()!, 16), date: c.entry.tallyDate, inner, narration: c.item.narration });
+        }
+        let checkError: string | undefined;
+        try {
+          ignored.push(...(await notKeptIn(posted)));
+        } catch (err) {
+          checkError = `Saved, but whether Tally kept every value could not be checked: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        chunkReports.push({ chunkIndex: i, requested: chunk.length, postError, confirmedCount: bulkConfirmed.size, ...(checkError ? { checkError } : {}) });
       }
 
       const notConfirmed = valid
         .filter((v) => !confirmed.has(`${v.item.voucherType}|${v.item.narration}|${v.item.date}`))
-        .map((v) => ({ voucherType: v.item.voucherType, voucherNumber: v.item.voucherNumber, narration: v.item.narration, date: v.item.date }));
+        .map((v) => ({
+          voucherType: v.item.voucherType, voucherNumber: v.item.voucherNumber, narration: v.item.narration, date: v.item.date,
+          ...(stopped < 0 ? {} : { status: unsure.has(v) ? "sent, not known whether it was saved" : valid.indexOf(v) >= (stopped + 1) * size ? "not sent" : "sent, not found in Tally" }),
+        }));
 
       return JSON.stringify(
         {
@@ -7255,6 +7436,8 @@ async function runTool(
           notConfirmed: notConfirmed.length,
           invalid: invalid.length,
           chunks: chunkReports,
+          ...(stopped < 0 ? {} : { stopped: "Tally stopped answering, so nothing more was sent. Before sending any of the rest again, look for the ones marked 'not known' with search_vouchers." }),
+          ...(ignored.length ? { savedWithoutSomething: ignored, tellTheUser: "These vouchers were saved, but Tally ignored the values listed." } : {}),
           notConfirmedVouchers: notConfirmed,
           invalidVouchers: invalid,
         },
@@ -7767,10 +7950,11 @@ async function runTool(
       prunePendingWrites();
       const company = await currentCompany();
       await guardWrite(toolName, innerArgs ?? {});
+      const stamp = await changeMark(toolName, innerArgs ?? {});
       const xml = await finalizeWriteXml(toolName, innerArgs ?? {}, await buildWriteXml(toolName, innerArgs ?? {}));
       const description = `${describeWrite(toolName, innerArgs ?? {})} in ${company}`;
       const previewId = randomBytes(12).toString("hex");
-      pendingWrites.set(previewId, { guid: wantedGuid(), toolName, args: innerArgs ?? {}, company, description, xml, expiresAt: Date.now() + PREVIEW_TTL_MS });
+      pendingWrites.set(previewId, { guid: wantedGuid(), toolName, args: innerArgs ?? {}, company, description, xml, stamp, expiresAt: Date.now() + PREVIEW_TTL_MS });
       return JSON.stringify({ previewId, toolName, company, description, xml }, null, 2);
     }
 
@@ -7795,8 +7979,12 @@ async function runTool(
             `Check that '${entry.company}' is still open in Tally.`
         );
       }
+      if (entry.stamp && (await changeMark(entry.toolName, entry.args)) !== entry.stamp) {
+        pendingWrites.delete(previewId);
+        throw new Error("Nothing was posted: this entry was changed in Tally after the preview was made, and posting the preview would undo that. Call preview_write again.");
+      }
       // Something may have been posted since the preview was made.
-      await precheckWrite(entry.xml, await booksStartDate());
+      await precheckWrite(entry.xml, await booksStartDate(), await yearStartDate());
       await targetById(entry.xml, entry.args.voucherNumber);
       pendingWrites.delete(previewId);
       const result = await tallyRequest(entry.xml);
@@ -7915,7 +8103,7 @@ async function runTool(
       return asText(listChanges(requestCompany()!, (args as { limit?: number }).limit));
 
     case "undo_changes": {
-      const { ids } = args as { ids: string[] };
+      const { ids, overwriteLaterEdits } = args as { ids: string[]; overwriteLaterEdits?: boolean };
       return asText(
         await undoChanges(
           ids, requestCompany()!, tallyRequestText,
@@ -7924,10 +8112,16 @@ async function runTool(
             return `${answer}<<${savedId() ?? ""}>>`;
           },
           async (c) => {
+            const denied = checkPermission("delete_voucher", false);
+            if (denied) throw new Error(denied);
             const xml = deleteVoucherXml(c.type, c.number, `${c.date.slice(6)}-${c.date.slice(4, 6)}-${c.date.slice(0, 4)}`);
             const exact = xml.replace(/TAGNAME="[^"]*" TAGVALUE="[^"]*"/, `TAGNAME="MASTER ID" TAGVALUE="${c.masterId}"`);
             return checkImportResult(await tallyRequest(exact));
-          }
+          },
+          overwriteLaterEdits,
+          async (type, number, date, exceptId) =>
+            (await listObjects("Voucher", "MasterID", `$VoucherNumber = ${tdlText(number)} AND $VoucherTypeName = ${tdlText(type)}`, yearOf(date, (await yearStartDate()) ?? "")))
+              .some((v) => Number(childText(v.inner, "MASTERID")) !== exceptId)
         )
       );
     }

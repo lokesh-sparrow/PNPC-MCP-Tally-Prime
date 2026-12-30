@@ -1,6 +1,6 @@
 import { tallyRequestText } from "./tally.js";
 import { childNodes, childText, toNumber, XmlNode } from "./preserve.js";
-import { numberIn, objectQuery, objectsIn, textOf } from "./reads.js";
+import { numberIn, objectQuery, objectsIn, POSTS, textOf } from "./reads.js";
 import { iso, Ledger, ledgers } from "./analysis.js";
 
 // India: a working for GSTR-1 and GSTR-3B from the invoices themselves, compared
@@ -39,7 +39,7 @@ async function readVouchers(from: string, to: string): Promise<GstVoucher[]> {
   ].join(",");
   for (let start = from; start <= to; ) {
     const end = [new Date(Date.UTC(Number(start.slice(0, 4)), Number(start.slice(4, 6)), 0)).toISOString().slice(0, 10).replace(/-/g, ""), to].sort()[0];
-    const text = await tallyRequestText(objectQuery({ type: "Voucher", from: start, to: end, fetch, filter: "NOT $$IsOrderVch:$VoucherTypeName" }));
+    const text = await tallyRequestText(objectQuery({ type: "Voucher", from: start, to: end, fetch, filter: POSTS }));
     for (const { nodes } of objectsIn(text)) {
       if (textOf(nodes, "ISOPTIONAL") === "Yes") continue;
       const t = (tag: string) => plain(textOf(nodes, tag));
@@ -72,6 +72,8 @@ const isTax = (l: Ledger | undefined, name: string) => taxHead(name) !== undefin
 const reverse = (name: string) => /\brcm\b|reverse/i.test(name);
 const blocked = (name: string) => /[- ]nc\b|ineligible|in-eligible|blocked|not claim/i.test(name);
 
+const SLABS = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+
 // From August 2024 a large invoice to an unregistered buyer in another state is one above one lakh.
 const largeFrom = (date: string) => (date >= "20240801" ? 100000 : 250000);
 
@@ -102,7 +104,26 @@ export function buildReturn(all: GstVoucher[], books: Ledger[], from: string, to
     const out = heads((n) => !reverse(n) && (isSale || /output|payable/i.test(n)));
     const inn = heads((n) => !reverse(n) && !(isSale || /output|payable/i.test(n)));
     const rcm = taxes.filter((x) => reverse(x.ledger));
-    for (const x of rcm) x.amount > 0 ? (rcmOut[taxHead(x.ledger)!] += x.amount) : (rcmIn[taxHead(x.ledger)!] -= x.amount);
+    // By the ledger's own name where it says which side it is, so that a reversal is taken off.
+    const cost = (group = "") => /^(Purchase Accounts|Direct Expenses|Indirect Expenses|Fixed Assets)$/.test(group);
+    // With no expense on it, reverse charge going down is a payment to the government
+    // or one tax ledger closed into another, not less of a supply.
+    const isOut = (name: string) => /output|payable/i.test(name);
+    const closing = rcm.length > 0 && !L.some((x) => cost(x.l?.group)) && rcm.every((x) => (isOut(x.ledger) ? x.amount < 0 : x.amount > 0));
+    if (closing) say(v, "reverse charge ledgers cleared, with no expense on the voucher (paid, or set off?) — not included", { tax: round(rcm.reduce((s, x) => s + Math.abs(x.amount), 0) / (rcm.some((x) => isOut(x.ledger)) && rcm.some((x) => !isOut(x.ledger)) ? 2 : 1)) });
+    else {
+      const undo = L.filter((x) => cost(x.l?.group)).reduce((s, x) => s + x.amount, 0) > 0;
+      for (const x of rcm) {
+        const side = /output|payable/i.test(x.ledger) ? "out" : /input|receivable/i.test(x.ledger) ? "in" : x.amount > 0 !== undo ? "out" : "in";
+        side === "out" ? (rcmOut[taxHead(x.ledger)!] += x.amount) : (rcmIn[taxHead(x.ledger)!] -= x.amount);
+      }
+      // A credit ledger whose name doesn't say which tax: split as the tax it answers to.
+      const plain = L.filter((x) => reverse(x.ledger) && !taxHead(x.ledger) && x.l && !/^(Sales Accounts|Purchase Accounts|Sundry (Debtors|Creditors)|(Direct|Indirect) (Expenses|Incomes))$/.test(x.l.group));
+      const credit = round(-plain.reduce((s, x) => s + x.amount, 0));
+      const due = rcm.filter((x) => isOut(x.ledger));
+      if (credit !== 0 && Math.abs(credit - due.reduce((s, x) => s + x.amount, 0)) < 0.05 && due.length === rcm.length) for (const x of due) rcmIn[taxHead(x.ledger)!] += x.amount;
+      else if (credit !== 0) say(v, `reverse charge on '${plain[0].ledger}', whose name doesn't say which tax it is — not included`, { tax: credit });
+    }
 
     if (!isSale) {
       if (sum(out) !== 0) {
@@ -128,7 +149,12 @@ export function buildReturn(all: GstVoucher[], books: Ledger[], from: string, to
       ? v.items
       : (() => {
           const value = sales.reduce((s, x) => s + x.amount, 0);
-          const rate = value ? round((sum(out) - out.cess) / value * 100) : 0;
+          const tax = sum(out) - out.cess;
+          const each = sales.map((x) => ({ hsn: "", name: "", qty: 0, unit: "", value: x.amount, taxability: x.rate ? "Taxable" : "", rate: x.rate, cess: 0 }));
+          if (each.length > 1 && Math.abs(each.reduce((s, p) => s + (p.value * p.rate) / 100, 0) - tax) <= 1) return each;
+          const average = value ? round((tax / value) * 100) : 0;
+          const rate = SLABS.find((s) => Math.abs((value * s) / 100 - tax) <= 1 && Math.abs(s - average) < 0.5) ?? average;
+          if (!SLABS.includes(rate)) say(v, `the tax is ${rate}% of the sale, which isn't a GST rate: more than one rate, or part of it without tax?`, { value: round(value) });
           return [{ hsn: "", name: "", qty: 0, unit: "", value, taxability: sum(out) ? "Taxable" : "", rate, cess: 0 }];
         })();
     const itemsValue = parts.reduce((s, p) => s + p.value, 0);
@@ -151,6 +177,11 @@ export function buildReturn(all: GstVoucher[], books: Ledger[], from: string, to
     if (!abroad && Math.abs(sum(worked) - sum(out)) > 1) {
       say(v, `the rates on the lines give ${round(sum(worked))} of tax, the voucher has ${round(sum(out))}${charges ? ` (it also has other charges of ${round(charges)})` : ""}`, { difference: round(sum(out) - sum(worked)) });
     }
+    else if (!abroad && (Math.abs(worked.igst - out.igst) > 1 || Math.abs(worked.cgst - out.cgst) > 1 || Math.abs(worked.sgst - out.sgst) > 1)) {
+      say(v, out.igst && (out.cgst || out.sgst) ? "both IGST and CGST/SGST are on the voucher"
+        : out.igst ? "IGST is on the voucher, but not in the amount its lines give"
+        : other ? `CGST/SGST is charged, but the place of supply (${v.place}) is another state: IGST?` : "CGST and SGST aren't equal", { ...neat(out) });
+    }
     if (sum(out) === 0 && !abroad && itemsValue !== 0) say(v, "sale with no GST on it: nil rated, exempt or a mistake?", { value: round(itemsValue) });
     const isNote = itemsValue < 0;
     const base = { date: iso(v.date), number: v.number, party: v.party, gstin: v.gstin || undefined, placeOfSupply: v.place, invoiceValue: round(Math.abs(v.value)) };
@@ -165,11 +196,17 @@ export function buildReturn(all: GstVoucher[], books: Ledger[], from: string, to
     total.taxable += itemsValue - free;
     total.tax = plus(total.tax, out);
     exempt += free;
-    if (isNote) {
+    // A note to an unregistered buyer is taken off table 7, unless its invoice was a large one.
+    const against = isNote && !v.gstin && other && (Math.abs(v.value) > largeFrom(v.date) || (!!v.reference && large.some((r) => low(String(r.number)) === low(v.reference))));
+    if (isNote && (v.gstin || against)) {
       notes.push(...rows.map((r) => ({ ...r, registered: !!v.gstin })));
       count.notes++;
       count.notesTaxable += itemsValue;
       if (!v.reference) say(v, "credit note without the number of the invoice it is against");
+      if (against) {
+        const u = unregisteredOther.get(v.place) ?? { taxable: 0, igst: 0 };
+        unregisteredOther.set(v.place, { taxable: u.taxable + itemsValue, igst: u.igst + out.igst });
+      }
     } else if (v.gstin) {
       b2b.push(...rows);
       count.b2b++;
@@ -180,7 +217,8 @@ export function buildReturn(all: GstVoucher[], books: Ledger[], from: string, to
         const u = unregisteredOther.get(v.place) ?? { taxable: 0, igst: 0 };
         unregisteredOther.set(v.place, { taxable: u.taxable + itemsValue, igst: u.igst + out.igst });
       }
-      if (other && Math.abs(v.value) > largeFrom(v.date)) large.push(...rows);
+      if (isNote && other) say(v, "credit note to an unregistered buyer in another state: taken off table 7. If its invoice was a B2C large one, it belongs in 9B");
+      if (!isNote && other && Math.abs(v.value) > largeFrom(v.date)) large.push(...rows);
       else {
         for (const [rate, r] of byRate) {
           const key = `${v.place}|${rate}`;

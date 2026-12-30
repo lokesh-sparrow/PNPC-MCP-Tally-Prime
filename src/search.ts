@@ -52,7 +52,7 @@ export async function searchVouchers(f: Find & { from: string; to: string; limit
   if (!["text", "amount", "minAmount", "maxAmount", "ledger", "party", "voucherType", "number"].some((k) => (f as Record<string, unknown>)[k] !== undefined)) {
     throw new Error("Say what to look for: text, amount, ledger, party, voucherType or number.");
   }
-  const found = (await vouchers(f.from, f.to, true)).filter((v) => matches(v, f));
+  const found = (await vouchers(f.from, f.to, true, true)).filter((v) => matches(v, f));
   const limit = Math.max(1, Math.min(f.limit ?? 50, 500));
   return {
     period: { from: iso(f.from), to: iso(f.to) }, found: found.length,
@@ -65,6 +65,13 @@ export async function searchVouchers(f: Find & { from: string; to: string; limit
 export type Change = {
   ledgerFrom?: string; ledgerTo?: string; narration?: string; narrationFind?: string; narrationReplace?: string; narrationAdd?: string; reference?: string;
 };
+
+// Text that already holds the replacement isn't changed again, so a large edit can
+// be done in several calls.
+export function replaced(text: string, find: string, to: string): string {
+  const change = (s: string) => s.split(find).join(to);
+  return to.includes(find) ? text.split(to).map(change).join(to) : change(text);
+}
 
 async function ledgerFacts(name: string) {
   const [l] = objectsIn(await tallyRequestText(objectQuery({ type: "Ledger", fetch: "Name,IsBillWiseOn,IsCostCentresOn", compute: [{ name: "PcTop", formula: "$_PrimaryGroup" }], filter: nameIs(name) })));
@@ -87,7 +94,7 @@ export async function editVouchers(
   const to = c.ledgerTo ? await ledgerFacts(c.ledgerTo) : undefined;
   if (from && to && low(from.name) === low(to.name)) throw new Error("Nothing was changed: ledgerFrom and ledgerTo are the same ledger.");
 
-  const found = (await vouchers(a.from, a.to, true)).filter((v) => matches(v, a.find) && (!from || v.entries.some((e) => low(e.ledger) === low(from.name))));
+  const found = (await vouchers(a.from, a.to, true, true)).filter((v) => matches(v, a.find) && (!from || v.entries.some((e) => low(e.ledger) === low(from.name))));
   const limit = Math.max(1, Math.min(a.limit ?? 50, 200));
   const rows: Record<string, unknown>[] = [];
   const problems: string[] = [];
@@ -101,8 +108,8 @@ export async function editVouchers(
     const what = `${v.type} ${v.number} of ${day(v.date)}`;
     const narration =
       c.narration !== undefined ? c.narration
-      : c.narrationFind ? v.narration.split(c.narrationFind).join(c.narrationReplace!)
-      : c.narrationAdd ? `${v.narration} ${c.narrationAdd}`.trim()
+      : c.narrationFind ? replaced(v.narration, c.narrationFind, c.narrationReplace!)
+      : c.narrationAdd ? (v.narration.endsWith(c.narrationAdd.trim()) ? v.narration : `${v.narration} ${c.narrationAdd}`.trim())
       : v.narration;
     const reference = c.reference ?? v.reference;
     if (!from && narration === v.narration && reference === v.reference) continue;

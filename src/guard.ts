@@ -23,19 +23,18 @@ function isRealDay(d: string): boolean {
   return day.toISOString().slice(0, 10).replace(/-/g, "") === d;
 }
 
-function newVoucherProblems(what: string, inner: string): string[] {
-  const problems: string[] = [];
-  if (!isRealDay(childText(inner, "DATE"))) problems.push(`${what} has no real date`);
-  const lines = childNodes(inner).filter((n) => /^(ALL)?(LEDGER|INVENTORY)ENTRIES(IN|OUT)?\.LIST$/.test(n.tag) && n.inner.trim());
-  if (lines.length === 0) problems.push(`${what} has no lines`);
+const linesOf = (inner: string) => childNodes(inner).filter((n) => /^(ALL)?(LEDGER|INVENTORY)ENTRIES(IN|OUT)?\.LIST$/.test(n.tag) && n.inner.trim());
+
+function offBalance(what: string, inner: string): string[] {
+  const lines = linesOf(inner);
   // Only where money is posted. Goods moved for job work name a party and a value,
   // but post to no sales or purchase ledger, so there is nothing to balance.
   const items = lines.filter((n) => /INVENTORY/.test(n.tag));
   if (lines.length > items.length && items.every((n) => n.inner.includes("<ACCOUNTINGALLOCATIONS.LIST>"))) {
     const off = lines.reduce((t, n) => t + (toNumber(childText(n.inner, "AMOUNT") || "0") || 0), 0);
-    if (Math.abs(off) > 0.01 * lines.length + 1e-6) problems.push(`${what}: debits and credits differ by ${Math.abs(Math.round(off * 100) / 100)}`);
+    if (Math.abs(off) > 0.01 * lines.length + 1e-6) return [`${what}: debits and credits differ by ${Math.abs(Math.round(off * 100) / 100)}`];
   }
-  return problems;
+  return [];
 }
 
 export async function assertAcceptable(xml: string, ask: Ask): Promise<void> {
@@ -48,9 +47,13 @@ export async function assertAcceptable(xml: string, ask: Ask): Promise<void> {
     const type = attribute(open, "VCHTYPE") || childText(inner, "VOUCHERTYPENAME");
     const what = `the ${type || "voucher"}`;
     if (attribute(open, "ACTION") === "Create") {
-      problems.push(...newVoucherProblems(what, inner));
+      if (!isRealDay(childText(inner, "DATE"))) problems.push(`${what} has no real date`);
+      if (linesOf(inner).length === 0) problems.push(`${what} has no lines`);
+      problems.push(...offBalance(what, inner));
       continue;
     }
+    // Lines sent with an edit replace all the voucher had, so they balance too.
+    problems.push(...offBalance(what, inner));
     const id = attribute(open, "TAGNAME") === "MASTER ID" ? Number(attribute(open, "TAGVALUE")) : 0;
     const day = attribute(open, "DATE");
     if (!Number.isInteger(id) || id <= 0) problems.push(`${what} to change isn't pointed out by Tally's own id`);
@@ -76,6 +79,13 @@ export async function assertAcceptable(xml: string, ask: Ask): Promise<void> {
     masters.set(tag, [...(masters.get(tag) ?? []), { name: attribute(open, "NAME"), action: attribute(open, "ACTION") }]);
     const [first, second] = [childText(inner, "BASEUNITS"), childText(inner, "ADDITIONALUNITS")];
     if (tag === "UNIT" && first && first.toLowerCase() === second.toLowerCase()) problems.push(`the unit '${attribute(open, "NAME")}' is made of '${first}' twice`);
+    // No two units may have one formal name, and a unit's own symbol isn't taken for it.
+    const formal = tag === "UNIT" ? childText(inner, "ORIGINALNAME").toLowerCase() : "";
+    if (formal) {
+      const units = objectsIn(await ask(objectQuery({ type: "Unit", fetch: "Name,OriginalName" })));
+      const taken = units.map(({ nodes }) => textOf(nodes, "ORIGINALNAME").toLowerCase());
+      if (formal === attribute(open, "NAME").toLowerCase() || taken.includes(formal)) problems.push(`the unit's formal name '${childText(inner, "ORIGINALNAME")}' is its own symbol, or another unit has it`);
+    }
   }
   for (const [tag, list] of masters) {
     const missing = new Set((await missingMasters(MASTERS[tag], list.map((m) => m.name), ask)).map((n) => n.toLowerCase()));

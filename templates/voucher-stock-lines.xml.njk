@@ -62,7 +62,7 @@
             <FETCH>AllInventoryEntries</FETCH>
             <FILTER>PNPCStockWanted</FILTER>
           </COLLECTION>
-          <SYSTEM TYPE="Formulae" NAME="PNPCStockWanted">NOT $IsCancelled{% if not includeOptional %} AND NOT $IsOptional{% endif %}</SYSTEM>
+          <SYSTEM TYPE="Formulae" NAME="PNPCStockWanted">NOT $IsCancelled{% if not includeOptional %} AND NOT $IsOptional AND NOT $$IsOrderVch:$VoucherTypeName{% endif %}</SYSTEM>
         </TDLMESSAGE>
       </TDL>
     </DESC>

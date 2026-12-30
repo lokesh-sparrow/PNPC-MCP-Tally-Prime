@@ -1,6 +1,6 @@
 import { listObjects } from "./precheck.js";
 import { childNodes, childText, toNumber } from "./preserve.js";
-import { tdlText } from "./reads.js";
+import { nameIs, numberIn, tdlText } from "./reads.js";
 
 // Voucher numbers for new vouchers. Tally only numbers an imported voucher by
 // itself when its type is plain "Automatic". For "Automatic (Manual Override)"
@@ -47,38 +47,70 @@ export async function nextNumber(type: string, date: string, yearStart: string, 
   let used = await usedNumbers(type, clip(shiftDays(date, -45)), clip(shiftDays(date, 45)));
   if (!used.some((u) => split(u.number))) used = await usedNumbers(type, year.from, year.to);
   const numbered = used.filter((u) => split(u.number));
+  let style = used[used.length - 1]?.style ?? "";
+  let [firstNumber, width] = [1, 1];
   if (numbered.length === 0) {
-    if (!taken.size) return undefined;
+    // The first of its type this year: how it is numbered is read from the type.
+    const [kind] = await listObjects("Voucher Type", "NumberingMethod,VoucherNumberSeries.*", nameIs(type));
+    const method = kind ? childText(kind.inner, "NUMBERINGMETHOD") : "";
+    if (!/Override|Manual/i.test(method)) return undefined;
+    if (method === "Manual") style = "Manual";
+    const series = kind ? childNodes(kind.inner).find((n) => n.tag === "VOUCHERNUMBERSERIES.LIST")?.inner ?? "" : "";
+    firstNumber = Number(childText(series, "BEGINNINGNUMBER")) || 1;
+    if (childText(series, "PREFILLZERO") === "Yes") width = Number(childText(series, "WIDTHOFNUMBER")) || 1;
+    const affix = childNodes(series).some((n) => /^(PREFIX|SUFFIX)LIST\.LIST$/.test(n.tag) && childNodes(n.inner).some((c) => c.tag === "NAME" && c.inner.trim()));
+    if (affix && !taken.size) {
+      throw new Error(`Nothing was sent to Tally: this is the first '${type}' voucher of the year, and this type's numbers have a prefix or suffix. Ask the user for the first number and pass it as voucherNumber.`);
+    }
+    const last = (await usedNumbers(type, `${Number(year.from.slice(0, 4)) - 1}${year.from.slice(4)}`, shiftDays(year.from, -1))).map((u) => split(u.number)).find((s) => s && (s[1] || s[3]));
+    if (last && !taken.size) {
+      throw new Error(`Nothing was sent to Tally: this is the first '${type}' voucher of the year, and last year's numbers looked like '${last[0]}'. Ask the user for the first number and pass it as voucherNumber.`);
+    }
   }
-  const style = used[used.length - 1]?.style ?? "";
   if (/^(Automatic|Auto Renumber|Auto Retain)$/.test(style)) return undefined;
   const value = (u: Used) => Number(split(u.number)![2]);
   const latest = numbered.reduce<Used | undefined>((a, b) => (!a || b.date > a.date || (b.date === a.date && value(b) > value(a)) ? b : a), undefined);
-  const [, before, digits, after] = split(latest?.number ?? [...taken].pop() ?? "0")!;
+  const [, before, digits, after] = split(latest?.number ?? [...taken].reverse().find((n) => split(n)) ?? "0".repeat(width))!;
   const alike = numbered.map((u) => split(u.number)!).filter((s) => s[1] === before && s[3] === after);
-  let next = Math.max(...alike.map((s) => Number(s[2])), 0) + 1;
+  let next = Math.max(...alike.map((s) => Number(s[2])), firstNumber - 1) + 1;
   const text = (n: number) => `${before}${String(n).padStart(digits.length, "0")}${after}`;
-  for (let tries = 0; tries < 200; tries++, next++) {
-    if (taken.has(text(next))) continue;
+  let inYear: Set<string> | undefined;
+  for (let clashes = 0; ; next++) {
+    if (taken.has(text(next)) || inYear?.has(text(next).toLowerCase())) continue;
+    // Several used already: the entry lies well before the latest ones.
+    if (clashes === 3 && !inYear) {
+      inYear = new Set((await usedNumbers(type, year.from, year.to)).map((u) => u.number.toLowerCase()));
+      next--;
+      continue;
+    }
+    if (inYear) break;
     const clash = await listObjects("Voucher", "VoucherNumber", `$VoucherNumber = ${tdlText(text(next))} AND $VoucherTypeName = ${tdlText(type)}`, year);
     if (clash.length === 0) break;
+    clashes++;
   }
   if (style === "Manual") {
     throw new Error(
       `Nothing was sent to Tally: '${type}' vouchers are numbered by hand in this company, so voucherNumber is needed. ` +
-        `The latest is ${latest?.number}; the next free one would be ${text(next)}.`
+        `${latest ? `The latest is ${latest.number}; the` : "The"} next free one would be ${text(next)}.`
     );
   }
   taken.add(text(next));
   return text(next);
 }
 
-const shape = (inner: string) =>
-  childNodes(inner)
+const shape = (inner: string) => {
+  const nodes = childNodes(inner);
+  const ledgers = nodes
     .filter((n) => /^(ALL)?LEDGERENTRIES\.LIST$/.test(n.tag) && childText(n.inner, "LEDGERNAME"))
-    .map((n) => `${childText(n.inner, "LEDGERNAME").toLowerCase()}|${toNumber(childText(n.inner, "AMOUNT")).toFixed(2)}`)
+    .map((n) => `${childText(n.inner, "LEDGERNAME").toLowerCase()}|${toNumber(childText(n.inner, "AMOUNT")).toFixed(2)}`);
+  if (ledgers.length) return ledgers.sort().join(";");
+  // Goods only: a stock journal, a count, goods moved.
+  return nodes
+    .filter((n) => /^(ALL)?INVENTORYENTRIES(IN|OUT)?\.LIST$/.test(n.tag) && childText(n.inner, "STOCKITEMNAME"))
+    .map((n) => `${n.tag.replace(/^ALL/, "").slice(0, 18)}|${childText(n.inner, "STOCKITEMNAME").toLowerCase()}|${Math.abs(numberIn(childText(n.inner, "ACTUALQTY")))}`)
     .sort()
     .join(";");
+};
 
 // A call repeated after a timeout would post the same voucher twice. Returns the
 // number of one that is already there with the same date, lines and narration.
@@ -86,7 +118,7 @@ export async function alreadyPosted(type: string, date: string, inner: string): 
   const wanted = shape(inner);
   if (!wanted) return undefined;
   const same = (
-    await listObjects("Voucher", "Date,VoucherNumber,Narration,IsCancelled,AllLedgerEntries.LedgerName,AllLedgerEntries.Amount", `$VoucherTypeName = ${tdlText(type)}`, { from: date, to: date })
+    await listObjects("Voucher", "Date,VoucherNumber,Narration,IsCancelled,AllLedgerEntries.LedgerName,AllLedgerEntries.Amount,AllInventoryEntries.StockItemName,AllInventoryEntries.ActualQty,InventoryEntriesIn.StockItemName,InventoryEntriesIn.ActualQty,InventoryEntriesOut.StockItemName,InventoryEntriesOut.ActualQty", `$VoucherTypeName = ${tdlText(type)}`, { from: date, to: date })
   ).filter((v) => childText(v.inner, "ISCANCELLED") !== "Yes" && childText(v.inner, "NARRATION") === childText(inner, "NARRATION"));
   const twin = same.find((v) => shape(v.inner) === wanted);
   return twin && childText(twin.inner, "VOUCHERNUMBER");

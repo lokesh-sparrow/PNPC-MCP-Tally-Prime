@@ -25,16 +25,16 @@
             {% if party.country %}{% if not buyerCountry %}<COUNTRYOFRESIDENCE>{{ party.country }}</COUNTRYOFRESIDENCE>{% endif %}<CONSIGNEECOUNTRYNAME>{{ party.country }}</CONSIGNEECOUNTRYNAME>{% endif %}
             {% if party.trn and not buyerTrn %}<TRADERCONSVATTINNO>{{ party.trn }}</TRADERCONSVATTINNO>
             <BASICBUYERSSALESTAXNO>{{ party.trn }}</BASICBUYERSSALESTAXNO>{% endif %}{% endif %}{% endif %}
-            {% if buyerName and not (isAccountingInvoice and party) %}<PARTYMAILINGNAME>{{ buyerName }}</PARTYMAILINGNAME>
+            {% if buyerName is not undefined and buyerName is not none and not (isAccountingInvoice and party) %}<PARTYMAILINGNAME>{{ buyerName }}</PARTYMAILINGNAME>
             {% endif %}
-            {% if reference %}<REFERENCE>{{ reference }}</REFERENCE>{% endif %}
-            {% if referenceDate %}<REFERENCEDATE>{{ referenceDate }}</REFERENCEDATE>{% endif %}
-            {% if buyerTrn %}<TRADERCONSVATTINNO>{{ buyerTrn }}</TRADERCONSVATTINNO>
+            {% if reference is not undefined and reference is not none %}<REFERENCE>{{ reference }}</REFERENCE>{% endif %}
+            {% if referenceDate is not undefined and referenceDate is not none %}<REFERENCEDATE>{{ referenceDate }}</REFERENCEDATE>{% endif %}
+            {% if buyerTrn is not undefined and buyerTrn is not none %}<TRADERCONSVATTINNO>{{ buyerTrn }}</TRADERCONSVATTINNO>
             <BASICBUYERSSALESTAXNO>{{ buyerTrn }}</BASICBUYERSSALESTAXNO>{% endif %}
-            {% if buyerState %}<STATENAME>{{ buyerState }}</STATENAME>{% endif %}
-            {% if buyerCountry %}<COUNTRYOFRESIDENCE>{{ buyerCountry }}</COUNTRYOFRESIDENCE>{% endif %}
-            {% if placeOfSupplyEmirate %}<EMIRATEPOS>{{ placeOfSupplyEmirate }}</EMIRATEPOS>{% endif %}
-            {% if placeOfSupplyCountry %}<PLACEOFSUPPLYCOUNTRY>{{ placeOfSupplyCountry }}</PLACEOFSUPPLYCOUNTRY>{% endif %}
+            {% if buyerState is not undefined and buyerState is not none %}<STATENAME>{{ buyerState }}</STATENAME>{% endif %}
+            {% if buyerCountry is not undefined and buyerCountry is not none %}<COUNTRYOFRESIDENCE>{{ buyerCountry }}</COUNTRYOFRESIDENCE>{% endif %}
+            {% if placeOfSupplyEmirate is not undefined and placeOfSupplyEmirate is not none %}<EMIRATEPOS>{{ placeOfSupplyEmirate }}</EMIRATEPOS>{% endif %}
+            {% if placeOfSupplyCountry is not undefined and placeOfSupplyCountry is not none %}<PLACEOFSUPPLYCOUNTRY>{{ placeOfSupplyCountry }}</PLACEOFSUPPLYCOUNTRY>{% endif %}
             {% if voucherCostCentre %}<COSTCENTRENAME>{{ voucherCostCentre }}</COSTCENTRENAME>
             <ISCOSTCENTRE>Yes</ISCOSTCENTRE>{% endif %}
             {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
@@ -64,12 +64,12 @@
               {% if entry.bank %}<BANKALLOCATIONS.LIST>
                 <DATE>{{ entry.bank.tallyDate }}</DATE>
                 {% if entry.bank.dateGiven %}<INSTRUMENTDATE>{{ entry.bank.instrumentDate }}</INSTRUMENTDATE>{% endif %}
-                {% if entry.bank.bankDate %}<BANKERSDATE>{{ entry.bank.bankDate }}</BANKERSDATE>{% endif %}
+                {% if entry.bank.bankDate is not undefined and entry.bank.bankDate is not none %}<BANKERSDATE>{{ entry.bank.bankDate }}</BANKERSDATE>{% endif %}
                 <TRANSACTIONTYPE>{{ entry.bank.transactionType }}</TRANSACTIONTYPE>
-                {% if entry.bank.bankName %}<BANKNAME>{{ entry.bank.bankName }}</BANKNAME>{% endif %}
-                {% if entry.bank.payTo %}<PAYMENTFAVOURING>{{ entry.bank.payTo }}</PAYMENTFAVOURING>{% endif %}
-                {% if entry.bank.instrumentNumber %}<INSTRUMENTNUMBER>{{ entry.bank.instrumentNumber }}</INSTRUMENTNUMBER>{% endif %}
-                {% if entry.bank.upiId %}<VIRTUALPAYMENTADDRESS>{{ entry.bank.upiId }}</VIRTUALPAYMENTADDRESS>{% endif %}
+                {% if entry.bank.bankName is not undefined and entry.bank.bankName is not none %}<BANKNAME>{{ entry.bank.bankName }}</BANKNAME>{% endif %}
+                {% if entry.bank.payTo is not undefined and entry.bank.payTo is not none %}<PAYMENTFAVOURING>{{ entry.bank.payTo }}</PAYMENTFAVOURING>{% endif %}
+                {% if entry.bank.instrumentNumber is not undefined and entry.bank.instrumentNumber is not none %}<INSTRUMENTNUMBER>{{ entry.bank.instrumentNumber }}</INSTRUMENTNUMBER>{% endif %}
+                {% if entry.bank.upiId is not undefined and entry.bank.upiId is not none %}<VIRTUALPAYMENTADDRESS>{{ entry.bank.upiId }}</VIRTUALPAYMENTADDRESS>{% endif %}
                 <AMOUNT>{{ entry.amount }}</AMOUNT>
               </BANKALLOCATIONS.LIST>{% endif %}
             {% if isAccountingInvoice %}</LEDGERENTRIES.LIST>{% else %}</ALLLEDGERENTRIES.LIST>{% endif %}

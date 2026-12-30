@@ -54,9 +54,17 @@ type Schema = {
   items?: Schema;
 };
 
+// Remembered apart from the descriptions, which are shortened for the assistant.
+const dateFields = new WeakSet<object>();
+export function markDates(schema: Schema | undefined, name = ""): void {
+  if (!schema || typeof schema !== "object") return;
+  if (schema.type === "string" && (/(^d|D)ate$|ApplicableFrom$/.test(name) || schema.description?.includes("DD-MM-YYYY"))) dateFields.add(schema);
+  for (const [key, sub] of Object.entries(schema.properties ?? {})) markDates(sub, key);
+  if (schema.items) markDates(schema.items);
+}
+
 // Walks a tool's input schema alongside the arguments it was called with and
-// rewrites every date field (any string property whose description says
-// DD-MM-YYYY) into that format. A value that can't be read as a date fails
+// rewrites every date field into DD-MM-YYYY. A value that can't be read as a date fails
 // here with a plain message, instead of reaching Tally as garbage.
 export function normalizeDateArgs<T>(schema: Schema | undefined, value: T, path = ""): T {
   if (!schema || value === null || value === undefined) return value;
@@ -73,7 +81,7 @@ export function normalizeDateArgs<T>(schema: Schema | undefined, value: T, path 
     return out as T;
   }
 
-  if (schema.type === "string" && typeof value === "string" && schema.description?.includes("DD-MM-YYYY")) {
+  if (schema.type === "string" && typeof value === "string" && dateFields.has(schema)) {
     if (value.trim() === "") return value;
     const fixed = normalizeDate(value);
     if (!fixed) {

@@ -2,7 +2,7 @@
 // so it is kept short here, in one place; the reasoning behind each tool stays
 // as comments and descriptions next to its code in tools.ts.
 
-const EDITS = "Pass voucherNumber and date to say which one. Details you don't mention stay; the item lines you pass replace the old ones.";
+const EDITS = "Pass voucherNumber and date to say which one. Details you don't mention stay (batches, order links, other ledger lines); the item lines you pass replace the old ones. If an amount changes, pass the tax again.";
 
 const TOOLS: Record<string, string> = {
   get_ledgers:

@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { tallyRequest, buildCollectionXml, CollectionField } from "./tally.js";
+import { tallyRequest, buildCollectionXml, CollectionField, lastWrite } from "./tally.js";
 import { extractRecords } from "./clean.js";
 import { voucherTotals, voucherLines, voucherItems, ReadRequest } from "./reads.js";
 
@@ -34,6 +34,48 @@ function parseTallyDate(s: string): string | null {
 // (called from set_company) avoids the same mixing within a single session
 // that switches companies partway through.
 const db = new PGlite();
+
+// One at a time: two loads running together for different companies would mix
+// their rows, and one's rollback would undo the other's.
+let turn: Promise<unknown> = Promise.resolve();
+function inTurn<A extends unknown[], T>(work: (...args: A) => Promise<T>): (...args: A) => Promise<T> {
+  return (...args) => {
+    const mine = turn.then(() => work(...args));
+    turn = mine.catch(() => undefined);
+    return mine;
+  };
+}
+
+// What each table holds, so an empty or partly loaded one is never mistaken for
+// "there are none".
+type Range = { from: string; to: string; at: number };
+const loaded = new Map<string, { at: number; ranges: Range[] }>();
+const LOADED_BY: Record<string, string> = {
+  ledgers: "sync_to_sql", groups: "sync_to_sql", stock_items: "sync_to_sql", vouchers: "sync_vouchers_to_sql", voucher_items: "sync_voucher_items_to_sql",
+  voucher_ledger_entries: "sync_voucher_ledger_entries_to_sql", profit_and_loss: "get_profit_and_loss", stock_summary: "get_stock_summary",
+  balance_sheet: "get_balance_sheet", trial_balance: "get_trial_balance", vat_summary: "get_vat_liability_summary", gst_summary: "get_gst_liability_summary",
+};
+const dayAfter = (day: string, days = 1) => new Date(Date.parse(day) + days * 86_400_000).toISOString().slice(0, 10);
+function nowLoaded(table: string, range?: { from: string; to: string }, addTo = false): void {
+  const at = Date.now();
+  const before = addTo ? loaded.get(table)?.ranges ?? [] : [];
+  // A period loaded again takes the place of that part of the earlier ones.
+  const rest = !range ? [] : before.flatMap((x) => [
+    ...(x.from < range.from ? [{ ...x, to: x.to < range.from ? x.to : dayAfter(range.from, -1) }] : []),
+    ...(x.to > range.to ? [{ ...x, from: x.from > range.to ? x.from : dayAfter(range.to) }] : []),
+  ]);
+  loaded.set(table, { at, ranges: [...rest, ...(range ? [{ ...range, at }] : [])] });
+}
+// Periods that touch are told as one.
+function periods(ranges: Range[]): string {
+  const joined: { from: string; to: string }[] = [];
+  for (const x of [...ranges].sort((a, b) => a.from.localeCompare(b.from))) {
+    const last = joined[joined.length - 1];
+    if (last && x.from <= dayAfter(last.to)) last.to = x.to > last.to ? x.to : last.to;
+    else joined.push({ from: x.from, to: x.to });
+  }
+  return joined.map((x) => (x.from === x.to ? `as of ${x.to}` : `${x.from} to ${x.to}`)).join(", ");
+}
 let schemaReady: Promise<void> | null = null;
 
 async function ensureSchema(): Promise<void> {
@@ -159,7 +201,9 @@ async function ensureSchema(): Promise<void> {
 // (confirmed live: they don't even carry a company column), so a session
 // that queries one company and then switches to another must not go on
 // serving the first company's rows under the new company's name.
-export async function clearCache(): Promise<void> {
+export const clearCache = inTurn(emptyTables);
+async function emptyTables(): Promise<void> {
+  loaded.clear();
   if (!schemaReady) return; // schema was never created, nothing to clear
   await schemaReady;
   await db.exec(`
@@ -207,10 +251,8 @@ async function getActiveCompanyName(): Promise<string | null> {
 // as if it still belonged to the new company.
 //
 // Hit live on 2026-09-11: a connector update left Tally on "Company
-// B (2020)" mid-way through work on Company A (a
-// client file), and four sync_voucher_ledger_entries_to_sql calls silently
-// loaded ~19,500 Company B rows that looked like plausible Company
-// A data — only caught by a manual get_company_info check. Wrong-company
+// A (2020)" mid-way through work on Company B, and four sync_voucher_ledger_entries_to_sql calls silently
+// loaded ~19,500 Company A rows that looked like plausible Company B data — only caught by a manual get_company_info check. Wrong-company
 // data that looks plausible is worse than an error, since it produces
 // confident, wrong client tax figures. This makes that check automatic on
 // every cache write/read instead of something a human has to remember, and
@@ -228,7 +270,7 @@ async function ensureCacheCompanyMatch(): Promise<{ companyName: string; wasClea
   const previousCompany = cachedCompanyName;
   const wasCleared = previousCompany !== null && previousCompany !== actual;
   if (wasCleared) {
-    await clearCache();
+    await emptyTables();
   }
   cachedCompanyName = actual;
   return { companyName: actual, wasCleared, previousCompany };
@@ -266,7 +308,8 @@ function companyChangeNote(wasCleared: boolean, previousCompany: string | null, 
     : "";
 }
 
-export async function syncAll(): Promise<string> {
+export const syncAll = inTurn(doSyncAll);
+async function doSyncAll(): Promise<string> {
   const { companyName, wasCleared, previousCompany } = await ensureCacheCompanyMatch();
 
   const [ledgers, groups, stockItems] = await Promise.all([
@@ -312,6 +355,7 @@ export async function syncAll(): Promise<string> {
       );
     }
     await db.exec("COMMIT");
+    for (const t of ["ledgers", "groups", "stock_items"]) nowLoaded(t);
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -336,7 +380,8 @@ function syncVouchersXml(fromDate: string, toDate: string): ReadRequest {
 // per chunk (e.g. per quarter) to build up full multi-year history without a
 // single request large enough to risk Tally's gateway timing out —
 // re-running for a range that was already synced replaces just that range.
-export async function syncVouchers(from: string, to: string): Promise<string> {
+export const syncVouchers = inTurn(doSyncVouchers);
+async function doSyncVouchers(from: string, to: string): Promise<string> {
   const { companyName, wasCleared, previousCompany } = await ensureCacheCompanyMatch();
 
   const xml = syncVouchersXml(toTallyActionDate(from), toTallyActionDate(to));
@@ -363,6 +408,7 @@ export async function syncVouchers(from: string, to: string): Promise<string> {
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("vouchers", { from: fromIso, to: toIso }, true);
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -396,7 +442,8 @@ function syncVoucherItemsXml(fromDate: string, toDate: string): ReadRequest {
 // (godown/batch only populate where actually set, verified against known
 // ground truth). Same chunked, additive-by-date-range model as syncVouchers.
 // Writes one row per stock line (not per godown/batch allocation) so totals match Tally.
-export async function syncVoucherItems(from: string, to: string): Promise<string> {
+export const syncVoucherItems = inTurn(doSyncVoucherItems);
+async function doSyncVoucherItems(from: string, to: string): Promise<string> {
   const { companyName, wasCleared, previousCompany } = await ensureCacheCompanyMatch();
 
   const xml = syncVoucherItemsXml(toTallyActionDate(from), toTallyActionDate(to));
@@ -417,6 +464,8 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
     for (const v of rows) {
       const date = parseTallyDate(str(v.DATE) ?? "");
       if (!date) continue;
+      // Its date may have been changed since: what was loaded under the old one goes.
+      await db.query("DELETE FROM voucher_items WHERE voucher_guid = $1", [str(v.VOUCHER_GUID)]);
       const rawItems = (v as any).ITEM;
       if (!rawItems) continue;
       const items = Array.isArray(rawItems) ? rawItems : [rawItems];
@@ -454,6 +503,7 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
       }
     }
     await db.exec("COMMIT");
+    nowLoaded("voucher_items", { from: fromIso, to: toIso }, true);
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -464,7 +514,7 @@ export async function syncVoucherItems(from: string, to: string): Promise<string
     `into this session's SQL cache table 'voucher_items' for company "${companyName}" (cleared when this session ends). ` +
     `Query it directly for movement analysis (SUM(qty) grouped by stock_item/voucher_type/date), ` +
     `godown-wise stock (GROUP BY godown), or batch-level detail — there is no separate "report" tool for these, ` +
-    `it's just SQL over this table via query_sql. Each row is one stock line, so SUM(qty) and SUM(amount) match Tally. ` +
+    `it's just SQL over this table via query_sql. Each row is one stock line, so SUM(qty) and SUM(amount) match Tally's vouchers. Orders are left out; goods on a delivery or receipt note are there again on its invoice, so filter by voucher_type if the company uses both. ` +
     `Note: qty/amount are unsigned as Tally stores them — use ` +
     `is_deemed_positive and voucher_type together to determine inward vs outward direction for movement analysis.` +
     (splitLines
@@ -493,7 +543,8 @@ function syncVoucherLedgerEntriesXml(fromDate: string, toDate: string): ReadRequ
 // for single-voucher post-write verification, now exposed for bulk
 // historical queries too. Same chunked, additive-by-date-range model as
 // syncVouchers/syncVoucherItems.
-export async function syncVoucherLedgerEntries(from: string, to: string): Promise<string> {
+export const syncVoucherLedgerEntries = inTurn(doSyncVoucherLedgerEntries);
+async function doSyncVoucherLedgerEntries(from: string, to: string): Promise<string> {
   const { companyName, wasCleared, previousCompany } = await ensureCacheCompanyMatch();
 
   const xml = syncVoucherLedgerEntriesXml(toTallyActionDate(from), toTallyActionDate(to));
@@ -513,6 +564,7 @@ export async function syncVoucherLedgerEntries(from: string, to: string): Promis
     for (const v of rows) {
       const date = parseTallyDate(str(v.DATE) ?? "");
       if (!date) continue;
+      await db.query("DELETE FROM voucher_ledger_entries WHERE voucher_guid = $1", [str(v.VOUCHER_GUID)]);
       const rawEntries = (v as any).ENTRY;
       if (!rawEntries) continue;
       const entries = Array.isArray(rawEntries) ? rawEntries : [rawEntries];
@@ -553,6 +605,7 @@ export async function syncVoucherLedgerEntries(from: string, to: string): Promis
       }
     }
     await db.exec("COMMIT");
+    nowLoaded("voucher_ledger_entries", { from: fromIso, to: toIso }, true);
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -579,7 +632,8 @@ export async function syncVoucherLedgerEntries(from: string, to: string): Promis
 // about the same P&L result can query it via SQL instead of re-fetching and
 // re-dumping the full report into context again. Failures here must never
 // break the read tool that triggered them — caller wraps this in try/catch.
-export async function cacheProfitAndLoss(
+export const cacheProfitAndLoss = inTurn(doCacheProfitAndLoss);
+async function doCacheProfitAndLoss(
   rows: { ledgerName: string; groupName: string; closingBalance: number }[],
   from: string,
   to: string
@@ -597,6 +651,7 @@ export async function cacheProfitAndLoss(
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("profit_and_loss", { from: fromIso, to: toIso });
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -604,7 +659,8 @@ export async function cacheProfitAndLoss(
 }
 
 // Same whole-table-replace model as cacheProfitAndLoss, for get_stock_summary.
-export async function cacheStockSummary(
+export const cacheStockSummary = inTurn(doCacheStockSummary);
+async function doCacheStockSummary(
   rows: Record<string, unknown>[],
   asOf: string
 ): Promise<void> {
@@ -621,6 +677,7 @@ export async function cacheStockSummary(
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("stock_summary", { from: asOfIso, to: asOfIso });
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -633,7 +690,8 @@ export async function cacheStockSummary(
 // Caller is responsible for having already zipped them into rows; this just
 // persists the result with the same whole-table-replace model as the other
 // auto-caches.
-export async function cacheBalanceSheet(
+export const cacheBalanceSheet = inTurn(doCacheBalanceSheet);
+async function doCacheBalanceSheet(
   rows: { groupName: string | null; amount: number | null }[],
   asOf: string
 ): Promise<void> {
@@ -649,6 +707,7 @@ export async function cacheBalanceSheet(
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("balance_sheet", { from: asOfIso, to: asOfIso });
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -659,7 +718,8 @@ export async function cacheBalanceSheet(
 // (DSPACCNAME/DSPACCINFO, not BSNAME/BSAMT) — kept as separate debit/credit
 // columns rather than one signed amount, since collapsing dual dr/cr columns
 // into a single sign convention risks being misread by whoever queries this.
-export async function cacheTrialBalance(
+export const cacheTrialBalance = inTurn(doCacheTrialBalance);
+async function doCacheTrialBalance(
   rows: { name: string | null; debitAmount: number | null; creditAmount: number | null }[],
   from: string,
   to: string
@@ -677,6 +737,7 @@ export async function cacheTrialBalance(
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("trial_balance", { from: fromIso, to: toIso });
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -688,7 +749,8 @@ export async function cacheTrialBalance(
 // company files were confirmed live to have their highest-activity ledgers
 // created WITHOUT TAXTYPE set at all). Same whole-table-replace model as
 // the other auto-caches.
-export async function cacheVatSummary(
+export const cacheVatSummary = inTurn(doCacheVatSummary);
+async function doCacheVatSummary(
   rows: { ledgerName: string; category: string; matchMethod: string; closingBalance: number }[],
   from: string,
   to: string
@@ -706,6 +768,7 @@ export async function cacheVatSummary(
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("vat_summary", { from: fromIso, to: toIso });
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
@@ -714,7 +777,8 @@ export async function cacheVatSummary(
 
 // Same hybrid classification and whole-table-replace model as
 // cacheVatSummary, for India GST.
-export async function cacheGstSummary(
+export const cacheGstSummary = inTurn(doCacheGstSummary);
+async function doCacheGstSummary(
   rows: { ledgerName: string; category: string; matchMethod: string; closingBalance: number }[],
   from: string,
   to: string
@@ -732,13 +796,14 @@ export async function cacheGstSummary(
       );
     }
     await db.exec("COMMIT");
+    nowLoaded("gst_summary", { from: fromIso, to: toIso });
   } catch (err) {
     await db.exec("ROLLBACK");
     throw err;
   }
 }
 
-const DDL_KEYWORDS = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE)\b/i;
+const DDL_KEYWORDS = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|INTO|COPY)\b/i;
 
 // Blanks out the contents of single-quoted string literals (Postgres uses ''
 // to escape a literal quote inside one) before the DDL_KEYWORDS check runs.
@@ -750,7 +815,8 @@ function stripStringLiterals(sql: string): string {
   return sql.replace(/'(?:[^']|'')*'/g, "''");
 }
 
-export async function runSql(sql: string): Promise<string> {
+export const runSql = inTurn(doRunSql);
+async function doRunSql(sql: string): Promise<string> {
   // Unlike the sync_*_to_sql tools, this one doesn't fetch anything fresh —
   // it can only ever answer from whatever is already cached. So a detected
   // company change is refused outright rather than silently run against the
@@ -773,6 +839,19 @@ export async function runSql(sql: string): Promise<string> {
     throw new Error("Only read-only SELECT statements are allowed.");
   }
 
+  // A column may be called what a table is called.
+  const named = stripStringLiterals(trimmed).replace(/\bas\s+"?\w+"?/gi, "");
+  const used = Object.keys(LOADED_BY).filter((t) => new RegExp(`\\b${t}\\b`, "i").test(named));
+  const empty = used.filter((t) => !loaded.has(t));
+  if (empty.length) {
+    throw new Error(`Nothing is loaded for "${companyName}" in ${empty.map((t) => `'${t}' (load it with ${LOADED_BY[t]})`).join(", ")}, so there is no answer yet — this doesn't mean there are no entries.`);
+  }
   const result = await db.query(trimmed);
-  return JSON.stringify(result.rows, null, 2);
+  const held = used.map((t) => {
+    const { at, ranges } = loaded.get(t)!;
+    const old = ranges.filter((x) => lastWrite() > x.at);
+    const again = ranges.length ? (old.length === ranges.length ? "this" : periods(old)) : "this";
+    return `${t}: ${periods(ranges) || "all"}${(ranges.length ? old.length > 0 : lastWrite() > at) ? ` — entries were posted or changed after ${again} was loaded, so load it again` : ""}`;
+  });
+  return JSON.stringify(result.rows, null, 2) + (held.length ? `\n\nLoaded for "${companyName}" — ${held.join("; ")}` : "");
 }

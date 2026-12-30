@@ -3,7 +3,8 @@ import { connect } from "node:net";
 // Finds the ports TallyPrime answers on, on this computer. Every Tally window has
 // its own port, and it changes when another program takes it.
 
-const LIST =
+// The companies open in one Tally window.
+export const LIST =
   '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>PNPCMCPOpen</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME="PNPCMCPOpen"><TYPE>Company</TYPE><FETCH>Name</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>';
 
 export type Found = { url: string; companies: string[] };

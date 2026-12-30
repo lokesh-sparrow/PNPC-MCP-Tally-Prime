@@ -7,9 +7,9 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { tools, reportWithCurrency } from "./tools.js";
-import { appendAuditEntry, pruneAuditLog, setActiveCompany } from "./audit.js";
+import { appendAuditEntry, forThisCall, pruneAuditLog, setActiveCompany } from "./audit.js";
 import { pruneChanges } from "./undo.js";
-import { checkPermission } from "./permissions.js";
+import { checkPermission, disabledTools } from "./permissions.js";
 
 // Tools whose successful result tells us which Tally company is active —
 // used to keep the audit log's best-effort company tag up to date. See
@@ -58,6 +58,9 @@ const READ_ONLY_TOOLS = new Set([
 
 const PLAN_FIRST = new Set(["edit_vouchers", "assign_cost_centres", "settle_bills", "match_bank_statement"]);
 
+// "true" as text counts too: it is accepted as true further on.
+const appliesNow = (args: unknown) => !/^(undefined|null|false)$/i.test(String((args as { apply?: unknown } | undefined)?.apply).trim());
+
 function annotationsFor(toolName: string) {
   if (READ_ONLY_TOOLS.has(toolName)) {
     return { readOnlyHint: true, openWorldHint: false };
@@ -68,9 +71,9 @@ function annotationsFor(toolName: string) {
     // never a safe repeat (a used-up preview_id fails rather than reposting).
     return { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
   }
-  if (toolName.startsWith("delete_") || toolName === "cancel_voucher") {
-    // Deleting an already-gone target converges to the same end state either way.
-    return { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+  if (toolName.startsWith("delete_") || ["cancel_voucher", "undo_changes", "edit_vouchers", "settle_bills"].includes(toolName)) {
+    // Not safe to repeat: after a voucher is deleted, the next one may take over its number.
+    return { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
   }
   if (toolName.startsWith("create_")) {
     // Confirmed live throughout this project: calling a create_* tool twice with
@@ -90,10 +93,15 @@ function annotationsFor(toolName: string) {
 // Builds a fresh MCP Server instance. Shared by both the stdio entry point
 // (index.ts, for local Claude Desktop use) and the HTTP entry point
 // (http-server.ts, for remote/cloud use).
-export function createServer(): Server {
+// Once when the connector starts, not with every request.
+export function tidyUp(): void {
   pruneAuditLog();
   pruneChanges();
+  const unknown = disabledTools().filter((t) => !tools.some((x) => x.name === t));
+  if (unknown.length) console.error(`WARNING: TALLY_DISABLED_TOOLS names tools that don't exist: ${unknown.join(", ")}`);
+}
 
+export function createServer(): Server {
   const server = new Server(
     { name: "pnpc-mcp-tally-prime", version: SERVER_VERSION },
     { capabilities: { tools: {} } }
@@ -108,10 +116,10 @@ export function createServer(): Server {
     })),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  server.setRequestHandler(CallToolRequestSchema, (req) => forThisCall(async () => {
     const { name, arguments: args } = req.params;
     // These only list what they would do until they are told to apply it.
-    const isReadOnly = READ_ONLY_TOOLS.has(name) || (PLAN_FIRST.has(name) && (args as { apply?: unknown } | undefined)?.apply !== true);
+    const isReadOnly = READ_ONLY_TOOLS.has(name) || (PLAN_FIRST.has(name) && !appliesNow(args));
     const start = Date.now();
 
     const denial = checkPermission(name, isReadOnly);
@@ -154,7 +162,7 @@ export function createServer(): Server {
       });
       return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
     }
-  });
+  }));
 
   return server;
 }

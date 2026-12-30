@@ -77,7 +77,13 @@ export function objectQuery(q: ObjectQuery): string {
 export function objectsIn(text: string): { name: string; nodes: XmlNode[] }[] {
   const start = text.search(/<COLLECTION\b/);
   const end = text.lastIndexOf("</COLLECTION>");
-  if (start < 0 || end < 0) return [];
+  // Nothing found still comes as an empty collection. Anything else is Tally
+  // failing to answer, which must never pass for "there are none".
+  if (/<LINEERROR>/.test(text) || (start < 0 && !/<COLLECTION\b/.test(text))) {
+    const said = clean(/<LINEERROR>([^<]*)/.exec(text)?.[1] ?? /<RESPONSE>([^<]*)/.exec(text)?.[1] ?? "").slice(0, 200);
+    throw new Error(`Tally didn't answer this request${said ? ` (it said: ${said})` : ""}, so nothing is reported rather than figures that may be incomplete. Try again, for a shorter period if it was a long one.`);
+  }
+  if (end < 0) return [];
   return childNodes(text.slice(text.indexOf(">", start) + 1, end)).map((n) => ({
     name: clean(/^<[^>]*?\sNAME="([^"]*)"/.exec(n.full)?.[1] ?? ""),
     nodes: childNodes(n.inner),
@@ -146,8 +152,14 @@ export function masterList(
   };
 }
 
-const NOT_ORDER = "NOT $$IsOrderVch:$VoucherTypeName";
-const NOT_STOCK_ONLY = "NOT $$IsInventoryVch:$VoucherTypeName";
+export const NOT_ORDER = "NOT $$IsOrderVch:$VoucherTypeName";
+// Vouchers that post to the ledgers. A delivery or receipt note names a party and
+// a value too, but only its invoice is an entry; a memorandum or reversing
+// journal never is one.
+export const POSTS = [
+  NOT_ORDER, "NOT $$IsInventoryVch:$VoucherTypeName",
+  ...["Memorandum", "Reversing Journal"].map((t) => `NOT $$IsEqual:($Parent:VoucherType:$VoucherTypeName):"${t}"`),
+].join(" AND ");
 const HEAD = "Date,VoucherNumber,VoucherTypeName,IsCancelled,IsOptional";
 const LINES = "AllLedgerEntries.LedgerName,AllLedgerEntries.Amount";
 // On an invoice with stock items, the sales or purchase ledger is held inside
@@ -163,11 +175,13 @@ const total = (lines: { amount: number }[]) => Math.round(lines.reduce((s, l) =>
 // when the voucher's own lines don't already balance.
 const allLines = (v: XmlNode[]) => {
   const own = ledgerLines(v);
-  if (Math.abs(total(own)) < 0.01) return own;
+  const off = Math.abs(total(own));
+  if (off < 0.01) return own;
   const fromItems = lists(v, "ALLINVENTORYENTRIES")
     .flatMap((i) => lists(i, "ACCOUNTINGALLOCATIONS"))
     .map((l) => ({ nodes: l, ledger: first(l, "LEDGERNAME"), amount: amountIn(first(l, "AMOUNT")), foreign: foreignIn(first(l, "AMOUNT")) }));
-  return [...own, ...fromItems.filter((l) => l.ledger)];
+  const both = [...own, ...fromItems.filter((l) => l.ledger)];
+  return Math.abs(total(both)) < off ? both : own;
 };
 const foreignTotal = (lines: { foreign?: { symbol: string; amount: number } }[]) => {
   const symbol = lines[0]?.foreign?.symbol;
@@ -185,7 +199,10 @@ function vouchers(q: Partial<ObjectQuery> & { fetch: string }, rowsOf: (v: XmlNo
 
 const partyTotal = (v: XmlNode[]) => {
   const party = first(v, "PARTYLEDGERNAME");
-  return total(ledgerLines(v).filter((l) => same(l.ledger, party)));
+  const lines = ledgerLines(v);
+  const own = lines.filter((l) => same(l.ledger, party));
+  // A journal needn't name a party: then it is the total debited, as a debit.
+  return total(own.length ? own : lines.filter((l) => l.amount < 0));
 };
 
 const key = (v: XmlNode[]) => ({
@@ -232,7 +249,7 @@ export function voucherNumbersOn(date: string): ReadRequest {
 
 // Accounting vouchers for the SQL cache.
 export function voucherTotals(from: string, to: string): ReadRequest {
-  return vouchers({ from, to, fetch: `${HEAD},PartyLedgerName,Narration,${LINES}`, filter: NOT_ORDER }, (v) => [
+  return vouchers({ from, to, fetch: `${HEAD},PartyLedgerName,Narration,${LINES}`, filter: POSTS }, (v) => [
     { ...key(v), PARTY_LEDGER: first(v, "PARTYLEDGERNAME"), AMOUNT: partyTotal(v), NARRATION: first(v, "NARRATION") },
   ]);
 }
@@ -251,6 +268,7 @@ export function voucherLines(from: string, to: string, full = false): ReadReques
         line("BillAllocations.Name"), line("BillAllocations.BillType"), line("UserDescription"),
         ...(full ? [line("BankAllocations")] : []),
       ].join(","),
+      ...(full ? {} : { filter: POSTS }),
     },
     (v) => {
       const { GUID, ...rest } = key(v);
@@ -300,7 +318,7 @@ export function ledgerMovements(ledger: string, from: string, to: string): ReadR
       from,
       to,
       fetch: `${HEAD},PartyLedgerName,Narration,${LINES},${ITEM_LINES}`,
-      filter: `${NOT_ORDER} AND ${NOT_STOCK_ONLY}`,
+      filter: POSTS,
     },
     (v) => {
       const lines = allLines(v);

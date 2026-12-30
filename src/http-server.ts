@@ -1,7 +1,8 @@
 import express from "express";
 import { randomUUID, randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createServer } from "./server.js";
+import { createServer, tidyUp } from "./server.js";
+import { shareSession } from "./context.js";
 
 // Remote/cloud entry point: exposes the same tools as index.ts over HTTP
 // instead of stdio, so a browser-based or remote MCP client can reach a
@@ -15,9 +16,38 @@ const AUTH_TOKEN = process.env.TALLY_MCP_TOKEN;
 // themselves for MCP clients (like claude.ai) to discover and call.
 const PUBLIC_URL = (process.env.PUBLIC_URL ?? `http://localhost:${PORT}`).replace(/\/$/, "");
 
+// Without a token anyone who can reach this port can post to the books, so then
+// it answers this computer only, unless TALLY_MCP_HOST says otherwise.
+const HOST = process.env.TALLY_MCP_HOST?.trim() || (AUTH_TOKEN ? undefined : "127.0.0.1");
+
 const app = express();
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+app.disable("x-powered-by");
+
+app.get("/healthz", (_req, res) => {
+  res.json({ status: "ok" });
+});
+
+// A web page open in this computer's browser must not reach an open server under
+// a name of its own.
+const LOCAL = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i;
+const nameIn = (url: string): string => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+};
+app.use((req, res, next) => {
+  if (AUTH_TOKEN) return next();
+  const known = (host: string) => LOCAL.test(host) || host === nameIn(PUBLIC_URL) || host === HOST;
+  const origin = req.header("origin");
+  if (known(nameIn(`http://${req.header("host") ?? ""}`)) && (!origin || known(nameIn(origin)))) return next();
+  res.status(403).json({ error: "Set TALLY_MCP_TOKEN to use this server from another address." });
+});
+
+// The sign-in pages take small requests only; /mcp reads its body after the
+// token has been checked.
+app.use(["/register", "/authorize", "/token"], express.json({ limit: "50kb" }), express.urlencoded({ extended: false, limit: "50kb" }));
 
 // ---------------------------------------------------------------------------
 // Minimal single-user OAuth 2.1 authorization server.
@@ -46,10 +76,10 @@ if (!AUTH_TOKEN) {
   );
 }
 
-type PendingAuth = { codeChallenge: string; redirectUri: string; expiresAt: number };
+type PendingAuth = { clientId: string; codeChallenge: string; redirectUri: string; expiresAt: number };
 type IssuedToken = { expiresAt: number };
 
-const registeredClients = new Set<string>();
+const registeredClients = new Map<string, string[]>();
 const pendingAuthCodes = new Map<string, PendingAuth>();
 const issuedAccessTokens = new Map<string, IssuedToken>();
 
@@ -66,6 +96,36 @@ function constantTimeEquals(a: string, b: string): boolean {
   if (bufA.length !== bufB.length) return false;
   return timingSafeEqual(bufA, bufB);
 }
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+function parsed(uri: unknown): URL | undefined {
+  try {
+    const url = new URL(String(uri));
+    return /^(javascript|data|vbscript|file|blob|about):$/.test(url.protocol) || (url.protocol === "http:" && !LOCAL.test(url.hostname)) ? undefined : url;
+  } catch {
+    return undefined;
+  }
+}
+
+// Where a sign-in may be sent back to: an address the client registered. Clients
+// are forgotten on a restart, so Claude's own and this computer's still work then.
+function mayReturnTo(clientId: string, uri: string): boolean {
+  const url = parsed(uri);
+  if (!url) return false;
+  const isLocal = LOCAL.test(url.hostname);
+  const known = registeredClients.get(clientId);
+  // A program on this computer picks a new port each time.
+  const plain = (u: URL) => (LOCAL.test(u.hostname) ? `${u.protocol}//${u.hostname}${u.pathname}` : u.href);
+  if (known) return known.some((k) => plain(new URL(k)) === plain(url));
+  return isLocal || (url.protocol === "https:" && /^(claude\.ai|claude\.com)$/.test(url.hostname) && url.pathname === "/api/mcp/auth_callback");
+}
+
+// Wrong passwords per address, so the token can't be guessed at speed.
+const MAX_WRONG = 10;
+const WRONG_WINDOW_MS = 15 * 60 * 1000;
+const wrong = new Map<string, number[]>();
+const recentWrong = (ip: string) => (wrong.get(ip) ?? []).filter((t) => t > Date.now() - WRONG_WINDOW_MS);
 
 // RFC 8414 — lets an MCP client discover this server's OAuth endpoints.
 app.get("/.well-known/oauth-authorization-server", (_req, res) => {
@@ -95,11 +155,17 @@ app.get("/.well-known/oauth-protected-resource", (_req, res) => {
 // there's nothing multi-tenant to protect here — the real gate is the
 // TALLY_MCP_TOKEN password screen at /authorize.
 app.post("/register", (req, res) => {
+  const uris: unknown = req.body?.redirect_uris;
+  if (!Array.isArray(uris) || uris.length === 0 || uris.length > 10 || !uris.every(parsed)) {
+    res.status(400).json({ error: "invalid_redirect_uri" });
+    return;
+  }
   const clientId = randomUUID();
-  registeredClients.add(clientId);
+  if (registeredClients.size >= 500) registeredClients.delete(registeredClients.keys().next().value!);
+  registeredClients.set(clientId, uris.map(String));
   res.status(201).json({
     client_id: clientId,
-    redirect_uris: req.body?.redirect_uris ?? [],
+    redirect_uris: uris,
     token_endpoint_auth_method: "none",
     grant_types: ["authorization_code"],
     response_types: ["code"],
@@ -121,6 +187,12 @@ app.get("/authorize", (req, res) => {
     return;
   }
 
+  if (!mayReturnTo(String(client_id ?? ""), redirect_uri)) {
+    res.status(400).send("This redirect_uri wasn't registered for this client. Remove the connector and add it again.");
+    return;
+  }
+
+  res.header("Content-Security-Policy", "frame-ancestors 'none'").header("X-Frame-Options", "DENY");
   res.type("html").send(`<!doctype html>
 <html><head><title>Tally MCP — Sign in</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -136,10 +208,10 @@ app.get("/authorize", (req, res) => {
   <p>Enter your connector's access token (TALLY_MCP_TOKEN) to continue.</p>
   ${req.query.error ? '<p class="error">Incorrect token — try again.</p>' : ""}
   <form method="post" action="/authorize">
-    <input type="hidden" name="client_id" value="${String(client_id ?? "")}">
-    <input type="hidden" name="redirect_uri" value="${redirect_uri}">
-    <input type="hidden" name="state" value="${String(state ?? "")}">
-    <input type="hidden" name="code_challenge" value="${code_challenge}">
+    <input type="hidden" name="client_id" value="${escapeHtml(String(client_id ?? ""))}">
+    <input type="hidden" name="redirect_uri" value="${escapeHtml(redirect_uri)}">
+    <input type="hidden" name="state" value="${escapeHtml(String(state ?? ""))}">
+    <input type="hidden" name="code_challenge" value="${escapeHtml(code_challenge)}">
     <input type="password" name="token" placeholder="Access token" autofocus required>
     <button type="submit">Continue</button>
   </form>
@@ -147,14 +219,25 @@ app.get("/authorize", (req, res) => {
 });
 
 app.post("/authorize", (req, res) => {
-  const { redirect_uri, state, code_challenge, token } = req.body ?? {};
+  const { client_id, redirect_uri, state, code_challenge, token } = req.body ?? {};
 
   if (typeof redirect_uri !== "string" || typeof code_challenge !== "string") {
     res.status(400).send("Missing redirect_uri or code_challenge.");
     return;
   }
+  if (!mayReturnTo(String(client_id ?? ""), redirect_uri)) {
+    res.status(400).send("This redirect_uri wasn't registered for this client. Remove the connector and add it again.");
+    return;
+  }
+  const ip = req.socket.remoteAddress ?? "";
+  if (recentWrong(ip).length >= MAX_WRONG) {
+    res.status(429).send("Too many wrong tokens. Try again in 15 minutes.");
+    return;
+  }
   if (!AUTH_TOKEN || typeof token !== "string" || !constantTimeEquals(token, AUTH_TOKEN)) {
+    wrong.set(ip, [...recentWrong(ip), Date.now()]);
     const retryUrl = new URL(`${PUBLIC_URL}/authorize`);
+    retryUrl.searchParams.set("client_id", String(client_id ?? ""));
     retryUrl.searchParams.set("redirect_uri", redirect_uri);
     retryUrl.searchParams.set("state", String(state ?? ""));
     retryUrl.searchParams.set("code_challenge", code_challenge);
@@ -166,7 +249,7 @@ app.post("/authorize", (req, res) => {
   }
 
   const code = base64url(randomBytes(32));
-  pendingAuthCodes.set(code, { codeChallenge: code_challenge, redirectUri: redirect_uri, expiresAt: Date.now() + CODE_TTL_MS });
+  pendingAuthCodes.set(code, { clientId: String(client_id ?? ""), codeChallenge: code_challenge, redirectUri: redirect_uri, expiresAt: Date.now() + CODE_TTL_MS });
 
   const redirect = new URL(redirect_uri);
   redirect.searchParams.set("code", code);
@@ -178,7 +261,7 @@ app.post("/authorize", (req, res) => {
 // an access token, verifying the code_verifier against the code_challenge
 // issued at /authorize.
 app.post("/token", (req, res) => {
-  const { grant_type, code, code_verifier, redirect_uri } = req.body ?? {};
+  const { grant_type, code, code_verifier, redirect_uri, client_id } = req.body ?? {};
 
   if (grant_type !== "authorization_code" || typeof code !== "string" || typeof code_verifier !== "string") {
     res.status(400).json({ error: "invalid_request" });
@@ -189,6 +272,10 @@ app.post("/token", (req, res) => {
   if (!pending || pending.expiresAt < Date.now()) {
     pendingAuthCodes.delete(code);
     res.status(400).json({ error: "invalid_grant" });
+    return;
+  }
+  if (client_id && client_id !== pending.clientId) {
+    res.status(400).json({ error: "invalid_grant", error_description: "client_id mismatch" });
     return;
   }
   if (redirect_uri && redirect_uri !== pending.redirectUri) {
@@ -204,6 +291,7 @@ app.post("/token", (req, res) => {
 
   pendingAuthCodes.delete(code);
   const accessToken = base64url(randomBytes(32));
+  for (const [old, t] of issuedAccessTokens) if (t.expiresAt < Date.now()) issuedAccessTokens.delete(old);
   issuedAccessTokens.set(accessToken, { expiresAt: Date.now() + TOKEN_TTL_MS });
 
   res.json({
@@ -240,7 +328,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.post("/mcp", async (req, res) => {
+app.post("/mcp", express.json({ limit: "10mb" }), async (req, res) => {
   const server = createServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on("close", () => {
@@ -251,12 +339,14 @@ app.post("/mcp", async (req, res) => {
   await transport.handleRequest(req, res, req.body);
 });
 
-app.get("/healthz", (_req, res) => {
-  res.json({ status: "ok" });
+// A request that can't be read gets a short answer, without this program's paths.
+app.use((err: { status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  res.status(err.status ?? 500).json({ error: err.status === 413 ? "The request is too large." : "The request could not be read." });
 });
 
-app.listen(PORT, () => {
-  console.error(`Tally MCP server running (HTTP) on port ${PORT}`);
+const started = () => {
+  console.error(`Tally MCP server running (HTTP) on ${HOST ?? "all addresses"}, port ${PORT}`);
   console.error(`Public URL for OAuth discovery: ${PUBLIC_URL}`);
   if (!AUTH_TOKEN) {
     console.error(
@@ -264,4 +354,8 @@ app.listen(PORT, () => {
         "Set TALLY_MCP_TOKEN before exposing this beyond localhost."
     );
   }
-});
+};
+shareSession();
+tidyUp();
+if (HOST) app.listen(PORT, HOST, started);
+else app.listen(PORT, started);

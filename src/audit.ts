@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync, openSync, closeSync, unlinkSync, copyFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,8 +45,14 @@ export type AuditEntry = {
 // connector makes for no benefit beyond a label on the audit entry.
 let activeCompany: string | null = null;
 
+// Calls can overlap, so each keeps the company it worked with.
+const thisCall = new AsyncLocalStorage<{ company?: string | null }>();
+export const forThisCall = <T>(work: () => Promise<T>): Promise<T> => thisCall.run({}, work);
+
 export function setActiveCompany(name: string | null): void {
   activeCompany = name;
+  const call = thisCall.getStore();
+  if (call) call.company = name;
 }
 
 const MAX_AUDIT_LOG_BYTES = 50 * 1024 * 1024; // 50MB safety valve — see runPruneCore below.
@@ -121,7 +128,7 @@ export function appendAuditEntry(entry: Omit<AuditEntry, "company">): void {
   try {
     mkdirSync(dirname(AUDIT_LOG_PATH), { recursive: true });
     withLock(() => {
-      const full: AuditEntry = { ...entry, company: activeCompany };
+      const full: AuditEntry = { ...entry, company: thisCall.getStore()?.company ?? activeCompany };
       appendFileSync(AUDIT_LOG_PATH, JSON.stringify(full) + "\n", "utf8");
 
       // Cheap metadata check (no file content read) on every write, so a

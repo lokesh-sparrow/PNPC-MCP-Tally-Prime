@@ -1,8 +1,9 @@
 import { XMLParser } from "fast-xml-parser";
-import { addContext, answersSoFar, rememberSent, requestCompany } from "./context.js";
-import { findTally, Found } from "./finder.js";
+import { addContext, addNote, answersSoFar, pinnedAddress, rememberSent, requestCompany } from "./context.js";
+import { companiesIn, findTally, Found, LIST } from "./finder.js";
 import { keepBefore, keepAfter } from "./changes.js";
 import { assertAcceptable } from "./guard.js";
+import { unescapeXml } from "./preserve.js";
 import { masterList, CollectionField, CollectionFilter, ReadRequest } from "./reads.js";
 
 export type { CollectionField, CollectionFilter } from "./reads.js";
@@ -10,12 +11,18 @@ export type { CollectionField, CollectionFilter } from "./reads.js";
 export const TALLY_URL = process.env.TALLY_URL ?? "http://localhost:9000";
 
 const TIMEOUT_MS = 30_000;
+// Giving up on a save leaves it unknown whether it was made, so it gets longer.
+const WRITE_TIMEOUT_MS = 90_000;
 
 // Where Tally really is: the address in the settings, unless it has moved to
 // another port or a company is open in another Tally window.
 let address = TALLY_URL;
 const homes = new Map<string, string>();
-export const tallyAddress = (company = requestCompany()): string => homes.get(company?.trim().toLowerCase() ?? "") ?? address;
+export const tallyAddress = (company = requestCompany()): string => pinnedAddress() ?? addressOf(company);
+export const addressOf = (company?: string): string => homes.get(company?.trim().toLowerCase() ?? "") ?? address;
+
+// The company was just seen open at this address, whatever was known of it before.
+export const seenAt = (company: string, url: string): void => void homes.set(company.trim().toLowerCase(), url);
 
 // Tally isn't where the settings say, so what is on its screen may not be the
 // company the user has in mind.
@@ -26,10 +33,12 @@ export async function locateTally(): Promise<Found[]> {
   const host = new URL(TALLY_URL).hostname;
   if (!/^(localhost|127\.0\.0\.1)$/.test(host)) return [];
   const found = await findTally(host);
-  homes.clear();
+  // A window that didn't answer this time may only be busy: what is known of it stays.
+  for (const [company, url] of homes) if (found.some((f) => sameAddress(f.url, url))) homes.delete(company);
+  const placed = new Set<string>();
   // A company open in two windows stays with the address in the settings.
   for (const f of [...found].sort((a, b) => Number(sameAddress(b.url, TALLY_URL)) - Number(sameAddress(a.url, TALLY_URL)))) {
-    for (const c of f.companies) if (!homes.has(c.toLowerCase())) homes.set(c.toLowerCase(), f.url);
+    for (const c of f.companies) if (!placed.has(c.toLowerCase())) homes.set(c.toLowerCase(), f.url), placed.add(c.toLowerCase());
   }
   if (found.length > 0 && !found.some((f) => sameAddress(f.url, address))) address = found[0].url;
   return found;
@@ -93,9 +102,14 @@ export function clearOfEdges(xml: string): string {
   return out;
 }
 
+// When something was last sent for saving; reports loaded earlier are then out of date.
+let wroteAt = 0;
+export const lastWrite = () => wroteAt;
+
 async function sendWrite(xml: string): Promise<string> {
   // Asked from inside the queue, so these go straight out; what this call has
   // already asked isn't asked twice.
+  await assertOpenHere(xml);
   const answers = answersSoFar();
   await assertAcceptable(xml, (request) => {
     const full = addContext(request);
@@ -105,16 +119,30 @@ async function sendWrite(xml: string): Promise<string> {
   // Kept first: a change that couldn't be taken back isn't made.
   const kept = await keepBefore(xml, ask);
   answers?.clear();
-  let answer = await send(clearOfEdges(xml));
+  wroteAt = Date.now();
+  let answer = await send(clearOfEdges(xml), WRITE_TIMEOUT_MS);
   // Only on that exact answer, which means nothing was done. It comes back at once.
   for (let tries = 1; tries <= 60 && /<RESPONSE>\s*Unknown Request, cannot be processed\s*<\/RESPONSE>/.test(answer); tries++) {
-    answer = await send(clearOfEdges(xml.replace("<REQUESTDATA>", () => `<REQUESTDATA>${" ".repeat(tries * 11 + (tries % 7))}`)));
+    answer = await send(clearOfEdges(xml.replace("<REQUESTDATA>", () => `<REQUESTDATA>${" ".repeat(tries * 11 + (tries % 7))}`)), WRITE_TIMEOUT_MS);
   }
-  await keepAfter(xml, answer, kept, ask).catch(() => undefined);
+  await keepAfter(xml, answer, kept, ask).catch((err) =>
+    addNote(`Saved in Tally, but not fully noted for undo_changes (${err instanceof Error ? err.message : String(err)}).`)
+  );
   return answer;
 }
 
-async function send(xml: string): Promise<string> {
+// Asked for a company that isn't open, Tally answers from the one that is (seen
+// live). So right before a save, the window it goes to has to have the company open.
+async function assertOpenHere(xml: string): Promise<void> {
+  const company = unescapeXml(/<SVCURRENTCOMPANY>([^<]*)</.exec(xml)?.[1] ?? "").trim();
+  if (!company) return;
+  const open = companiesIn(await send(LIST));
+  if (!open.some((c) => c.trim().toLowerCase() === company.toLowerCase())) {
+    throw new Error(`Nothing was sent to Tally: '${company}' isn't open at ${tallyAddress()} (open there: ${open.map((c) => `'${c}'`).join(", ") || "none"}).`);
+  }
+}
+
+async function send(xml: string, timeout = TIMEOUT_MS): Promise<string> {
   let res: Response;
   const url = tallyAddress();
   try {
@@ -124,12 +152,15 @@ async function send(xml: string): Promise<string> {
       // UTF-16 both ways: in UTF-8, Tally doesn't recognise some characters in
       // names (seen live: a non-breaking space) and returns them damaged.
       body: Buffer.from(xml, "utf16le"),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch (err) {
     if (err instanceof Error && err.name === "TimeoutError") {
       throw new TallyConnectionError(
-        `Tally did not respond within ${TIMEOUT_MS / 1000}s at ${url}. Is it busy or hung?`
+        `Tally did not respond within ${timeout / 1000}s at ${url}. Is it busy or hung?` +
+          (xml.includes("<IMPORTDATA>")
+            ? " TELL THE USER — this may ALREADY BE SAVED. Don't send it again: look for it first with search_vouchers (or get_ledgers for a master), once Tally answers. If it is there, it isn't in list_changes."
+            : "")
       );
     }
     throw new TallyConnectionError(

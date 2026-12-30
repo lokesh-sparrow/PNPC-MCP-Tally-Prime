@@ -51,9 +51,8 @@ Claude Desktop (stdio)   or   remote MCP client (HTTP)
   `verifyVoucherWrite`, `verifyAbsence`/`verifyVoucherAbsent` for deletes) and
   appends the result as a `Verified in Tally: ...` line via `checkImportResult`'s
   optional `verify` callback — this proves the fields actually landed, not just
-  that Tally accepted the request. A create with no `voucherNumber` (Tally
-  auto-numbers it) skips voucher verification since there's no reliable key
-  to look it back up by.
+  that Tally accepted the request. A create with no `voucherNumber` is
+  looked up by the id Tally returns for it.
 - **`templates.ts`** — loads and renders the Nunjucks templates in
   [`templates/`](../templates/) (auto-escaping on, so no manual XML
   escaping needed in `tools.ts`).

@@ -48,15 +48,30 @@ export function pairUp(lines: StatementLine[], entries: Entry[], daysApart: numb
     free.delete(hits[0]);
   }
   // Otherwise only when there is exactly one candidate on both sides.
+  const otherCheque = (l: StatementLine, e: Entry) => {
+    const said = `${l.reference ?? ""} ${l.description ?? ""}`;
+    const plain = (l.reference ?? "").trim();
+    if (!/^\d{3,9}$/.test(plain) && !/\b(chq|cheque|check|clg|clearing)\b/i.test(said)) return false;
+    const [on, own] = [codes(said).filter((c) => /^\d+$/.test(c)), codes(e.cheque).filter((c) => /^\d+$/.test(c))];
+    return on.length > 0 && own.length > 0 && !own.some((c) => on.includes(c));
+  };
   for (const l of [...left]) {
     const hits = open().filter((e) => same(l, e) && near(l, e));
-    if (hits.length !== 1) continue;
+    // Another cheque number on it means it is most likely another cheque.
+    if (hits.length !== 1 || otherCheque(l, hits[0])) continue;
     if ([...left].filter((x) => same(x, hits[0]) && near(x, hits[0])).length !== 1) continue;
     sure.push([l, hits[0], "same amount, close in date, no other candidate"]);
     left.delete(l);
     free.delete(hits[0]);
   }
-  const unsure = [...left].map((l) => ({ l, hits: open().filter((e) => same(l, e) && near(l, e)) })).filter((u) => u.hits.length > 0);
+  // An older entry of the same amount may be a cheque presented late: for the user to say.
+  const unsure = [...left]
+    .map((l) => {
+      const all = open().filter((e) => same(l, e));
+      const close = all.filter((e) => near(l, e));
+      return { l, hits: close.length ? close : all.filter((e) => e.v.date <= l.date) };
+    })
+    .filter((u) => u.hits.length > 0);
   unsure.forEach((u) => left.delete(u.l));
   return { already, sure, unsure, onlyInBank: [...left], open: open().filter((e) => !unsure.some((u) => u.hits.includes(e))), several: [...free].filter((e) => !e.bankDate && e.several) };
 }
@@ -68,7 +83,8 @@ export async function matchStatement(
   if (a.lines.length === 0) throw new Error("Nothing was done: the statement has no lines.");
   const days = a.lines.map((l) => l.date).sort();
   const apart = Math.max(0, Math.min(a.daysApart ?? 10, 90));
-  const from = shift(days[0], -Math.max(apart, 31));
+  // Cheques can be presented up to six months after their date.
+  const from = shift(days[0], -183);
   const to = shift(days[days.length - 1], apart);
   const ledger = (await ledgers(a.yearFrom, to)).find((l) => low(l.name) === low(a.bankLedger));
   if (!ledger) throw new Error(`Nothing was done: ledger '${a.bankLedger}' was not found in Tally — check the exact name.`);
@@ -93,7 +109,7 @@ export async function matchStatement(
     }
   }
   return {
-    bank: ledger.name, statement: { from: iso(days[0]), to: iso(days[days.length - 1]), lines: a.lines.length, in: add(a.lines.filter((l) => l.amount > 0).map((l) => l.amount)), out: add(a.lines.filter((l) => l.amount < 0).map((l) => -l.amount)) },
+    bank: ledger.name, entriesLookedAt: { from: iso(from), to: iso(to) }, statement: { from: iso(days[0]), to: iso(days[days.length - 1]), lines: a.lines.length, in: add(a.lines.filter((l) => l.amount > 0).map((l) => l.amount)), out: add(a.lines.filter((l) => l.amount < 0).map((l) => -l.amount)) },
     alreadyReconciled: r.already.length, matched: r.sure.length, notSure: r.unsure.length, onlyOnStatement: r.onlyInBank.length, onlyInTally: r.open.length,
     ...(saved ? { bankDatesSet: saved.saved, problems: saved.problems } : {}),
     matchedLines: r.sure.map(([l, e, why]) => ({ bankDate: iso(l.date), amount: l.amount, on: l.reference || l.description, voucher: `${e.v.type} ${e.v.number} of ${iso(e.v.date)}`, party: e.v.party, why })),
@@ -161,7 +177,7 @@ export async function settleBills(
       if (a.apply) {
         await withGuid(v.guid, async () => {
           const before = await read(v.type, v.number, day(v.date));
-          const lines = linesWithBills(before, ledger.name, s.bills);
+          const lines = linesWithBills(before, ledger.name, s.bills, (await companyCurrencies()).base.decimals);
           const answer = await save(render("alter-voucher-lines.xml.njk", { voucherType: v.type, id: String(parseInt(v.guid.split("-").pop()!, 16)), tallyDate: v.date, lines }));
           if (!/^Success/.test(answer)) throw new Error(answer.slice(0, 250));
           const after = await read(v.type, v.number, day(v.date));

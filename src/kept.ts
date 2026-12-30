@@ -67,8 +67,42 @@ export async function notKept(): Promise<Leaf[] | undefined> {
   return saved === undefined ? undefined : missingFrom(leaves(inner), leaves(saved));
 }
 
+// The same for several new vouchers at once, one request to a date.
+export async function notKeptIn<T extends { id: number; date: string; inner: string; narration?: string }>(posted: T[]): Promise<{ narration?: string; notSaved: string }[]> {
+  const out: { narration?: string; notSaved: string }[] = [];
+  for (const date of new Set(posted.map((p) => p.date))) {
+    const those = posted.filter((p) => p.date === date);
+    const text = await tallyRequestText(render("voucher-full.xml.njk", { tallyDate: date, filter: those.map((p) => `$MasterID = ${p.id}`).join(" OR ") }));
+    for (const [, inner] of text.matchAll(/<VOUCHER [^>]*>([^]*?)<\/VOUCHER>/g)) {
+      const mine = those.find((p) => p.id === Number(childText(inner, "MASTERID")));
+      const missing = mine ? missingFrom(leaves(mine.inner), leaves(inner)) : [];
+      if (missing.length) out.push({ narration: mine!.narration, notSaved: missing.map((l) => `${l.tag.toLowerCase()} ${l.value}`).join("; ") });
+    }
+  }
+  return out;
+}
+
 // Changed by Tally itself on every save.
 const BY_TALLY = /^(ALTERID|ALTEREDON|ALTEREDBY|ALTEREDDATE|LASTVCHID|UPDATEDDATETIME|BILLID|LINEALTERID|VCHSTATUS\w*|REMOTEALT\w*|OLDAUDITENTRYIDS|AUDITED\w*|ISGSTOVRDNCRC|VOUCHERTYPEORIGNAME|PURPOSEID|BATCHID|LASTEDITEDBY|BANKKEYVALUESCRC)$/;
+
+// What a voucher holds, one field to a line, without what Tally changes by itself:
+// its own keys and marks, and the number, which moves when others are inserted.
+const KEYS = /^(GUID|MASTERID|VOUCHERNUMBER|VOUCHERKEY|VOUCHERRETAINKEY|REMOTEID|VCHKEY|ENTEREDBY|CREATEDBY|CREATEDDATE|NUMBERINGSTYLE|\w*CRC)$/;
+export function contentOf(voucher: string): string {
+  return leaves(voucher)
+    .filter((l) => !BY_TALLY.test(l.tag) && !KEYS.test(l.tag) && l.value !== "No" && !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(l.value))
+    .map((l) => `${l.tag}=${l.value}`)
+    .sort()
+    .join("\n");
+}
+
+// The names of the fields in which two contents differ.
+export function differsIn(a: string, b: string): string[] {
+  const count = (s: string) => s.split("\n").reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map<string, number>());
+  const [x, y] = [count(a), count(b)];
+  const lines = [...new Set([...x.keys(), ...y.keys()])].filter((l) => l && x.get(l) !== y.get(l));
+  return [...new Set(lines.map((l) => l.slice(0, l.indexOf("=")).toLowerCase()))];
+}
 
 // Everything a voucher had before a change that it doesn't have after, whatever
 // the field. `expected` are the fields the change was about.

@@ -47,9 +47,9 @@ total, with no way to see which ledgers it actually posted to. Whenever a
 ledger's balance needs to be broken apart by the vouchers that make it up —
 splitting a combined VAT ledger into Output vs Input, or reconciling a
 party ledger's movements voucher by voucher — this is the table to pull
-and query. It reuses the same TDL template (`voucher-ledger-entries.xml.njk`)
-already used internally to verify a single voucher right after a write, now
-exposed for bulk historical queries too. `amount` here is **signed**
+and query. Every `query_sql` answer ends with the company and the dates that
+are loaded, and a table that was never loaded gives an error, not an empty
+result. `amount` here is **signed**
 (negative for a debit line, positive for a credit line — confirmed live: a
 real Sales invoice's party-ledger line came back negative while its
 Sales/VAT lines came back positive, summing to zero across the voucher), so

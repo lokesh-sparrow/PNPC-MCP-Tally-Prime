@@ -28,6 +28,7 @@
               <STOCKITEMNAME>{{ item.stockItem }}</STOCKITEMNAME>
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
               <RATE>{{ item.rate }}/{{ item.unit }}</RATE>
+              {% if item.discountPercent %}<DISCOUNT>{{ item.discountPercent }}</DISCOUNT>{% endif %}
               <AMOUNT>-{{ item.amount }}</AMOUNT>
               <ACTUALQTY> {{ item.qty }} {{ item.unit }}</ACTUALQTY>
               <BILLEDQTY> {{ item.qty }} {{ item.unit }}</BILLEDQTY>

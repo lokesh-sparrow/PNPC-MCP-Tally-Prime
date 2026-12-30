@@ -1,3 +1,5 @@
+import { toNumber } from "./preserve.js";
+
 // Tally's ready-made reports come as its screen layout: names in one list and
 // figures in others, matched only by position, with debits negative. Here they
 // become plain rows. Lists that don't match in length are never paired.
@@ -99,17 +101,26 @@ export function receiptsAndPayments(cleaned: unknown) {
   };
 }
 
+// A bill in another currency counts at its value in the books; without one it is
+// shown as Tally wrote it and left out of the total.
+const amountOf = (value: unknown, sign: number): { amount?: number; amountInTally?: string } => {
+  const written = text(value ?? 0);
+  const n = toNumber(written);
+  return Number.isNaN(n) ? { amountInTally: written } : { amount: cents(n * sign) };
+};
+
 export function bills(cleaned: unknown, side: "receivable" | "payable") {
   const e = envelope(cleaned);
   const [fixed, closing, due, overdue] = [list(e.BILLFIXED), list(e.BILLCL), list(e.BILLDUE), list(e.BILLOVERDUE)];
   paired(fixed, closing, "bills report");
   const sign = side === "receivable" ? -1 : 1;
   const rows = fixed.map((b, i) => ({
-    party: text(b?.BILLPARTY), bill: text(b?.BILLREF), date: text(b?.BILLDATE), amount: cents(Number(closing[i] ?? 0) * sign),
+    party: text(b?.BILLPARTY), bill: text(b?.BILLREF), date: text(b?.BILLDATE), ...amountOf(closing[i], sign),
     ...(due.length === fixed.length ? { due: text(due[i]) } : {}), ...(overdue.length === fixed.length ? { overdueDays: Number(overdue[i] ?? 0) } : {}),
   }));
+  const unread = rows.filter((r) => r.amount === undefined).length;
   return {
-    rows, total: sum(rows.map((r) => r.amount)),
+    rows, total: sum(rows.map((r) => r.amount ?? 0)), ...(unread ? { notInTotal: `${unread} bills in another currency that Tally gave no value for: see amountInTally` } : {}),
     note:
       side === "receivable"
         ? "Tally lists only what customers were billed and haven't settled bill by bill. Receipts entered under a reference of their own are in Bills Payable, so this total can be far above what customers owe. For that, use get_bill_ageing."

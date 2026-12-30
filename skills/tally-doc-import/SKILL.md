@@ -107,6 +107,10 @@ per item, bank/cash, expense head), call `get_ledgers(query: name)` first.
   ledger, or expense head belongs under) are in
   `references/gst-and-ledgers.md`.
 
+A voucher can only be previewed once every ledger on it exists. So show the user
+the new-ledger previews first, and after they approve, call `confirm_write` for
+each. Then go on to the vouchers.
+
 ### 4. Draft every voucher through preview_write
 
 For each transaction, call `preview_write` with the exact `toolName` from
@@ -139,32 +143,24 @@ in Tally afterward.
   toolNames only; not relevant for drafting new documents, which are
   always `create_*`). See `docs/TROUBLESHOOTING.md` in the main connector
   repo if this comes up while correcting an already-posted batch.
-- Godown missing on a company with multi-godown tracking silently makes
-  the *eventual* `confirm_write` fail with a blank `EXCEPTIONS:1` — this
-  isn't caught at preview time, since preview only builds XML, it doesn't
-  send it. If the client's company uses multiple godowns, always pass a
-  `godown` per item now, at draft time, rather than discovering the gap
-  after review when `confirm_write` fails.
+- `godown is required` — the client's company has more than one godown. Ask
+  which one the goods belong to and pass `godown` on each item.
 
 ### 5. Present one consolidated batch for review — confirm nothing yet
 
 Build a single table covering the whole batch: source file, tool called,
-date, party, amount, tax rate, narration, and the `previewId` for each. List
-any new-ledger previews above the voucher table, since those must be
-confirmed first (step 6) — a voucher referencing a ledger that doesn't
-exist yet in Tally will fail.
+date, party, amount, tax rate, narration, and the `previewId` for each. Name
+the ledgers created in step 3 above it.
 
-Show this table before calling `confirm_write` on anything. **This is the
-one required checkpoint in this whole skill.** If a correction is needed,
+Show this table before calling `confirm_write` on any voucher. **This and the
+approval of new ledgers in step 3 are the required checkpoints in this skill.** If a correction is needed,
 call `preview_write` again with the fix — the old `previewId` simply goes
 unused (each is single-use, valid 15 minutes, and only takes effect if
 confirmed).
 
 ### 6. Confirm only what's approved, in the right order
 
-Call `confirm_write(previewId)` for each approved new-ledger preview
-**first**, then each approved voucher preview — a voucher posted before a
-ledger it references exists will fail. Confirm and report each one
+Call `confirm_write(previewId)` for each approved voucher preview. Confirm and report each one
 individually; one failure doesn't hide inside an overall "done." If a
 `confirm_write` fails (e.g. the preview expired — 15 minutes — or a
 collision was found), don't retry blindly: re-`preview_write` that one item

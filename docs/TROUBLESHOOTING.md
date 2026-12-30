@@ -10,8 +10,9 @@ a single tool's description.
 
 **Does this modify my Tally data directly, or just draft something for review?**
 Directly. Every `create_*`/`update_*`/`delete_*` tool sends a real Import
-Data request to TallyPrime the moment it's called — there's no draft/preview
-step. Use `TALLY_PERMISSION_MODE=read_only` (see
+Data request to TallyPrime the moment it's called. To see an entry before it
+is posted, ask for a preview: `preview_write` shows exactly what would be sent,
+and `confirm_write` posts it. Vouchers can be put back with `undo_changes`. Use `TALLY_PERMISSION_MODE=read_only` (see
 [Audit trail & permission scoping](#audit-trail--permission-scoping) below)
 if you want to hand this to an agent without letting it write anything.
 
@@ -23,8 +24,9 @@ opt-in and still only proxies to whatever `TALLY_URL` you configure.
 
 **Can I point this at more than one company?**
 Yes, via `set_company` — but only among companies already open in Tally
-(File → Select Company first). It's global state, not per-call: switching
-company/period affects every other caller using the same Tally instance.
+(File → Select Company first), or by passing `company` to a single request.
+Tally's own screen doesn't change. On the HTTP server, which several people can
+share, every request that changes something has to name its company.
 
 **Can I run this alongside another Tally MCP connector, or on a shared server with other Tally users?**
 Yes, but each needs its **own gateway port** — see
@@ -209,7 +211,9 @@ Ask Claude what it changed (`list_changes`) and to undo it (`undo_changes`). A c
 of each voucher is kept before it is edited, cancelled or deleted, in
 `~/.pnpc-mcp-tally-prime/undo.jsonl` on your own computer, for 90 days. A deleted
 voucher comes back as a new entry, so a type that numbers itself may give it a new
-number. Changes to ledgers, items and other masters are not covered.
+number. Changes to ledgers, items and other masters are not covered. If somebody
+edited the voucher in Tally after the change, undo stops and says which fields differ,
+so that edit isn't lost.
 
 ### Tally is on another port, or in another window
 If Tally isn't at the address in the settings, ports 9000 to 9099 on this computer
@@ -348,10 +352,9 @@ unnoticed: the next `sync_*_to_sql` call loaded the new (unnoticed) company's
 data into the same tables as if nothing had changed.
 
 **Confirmed live** on 2026-09-11: a connector update left Tally on
-"Company B (2020)" while work was mid-way through Company A
-(a client file). Four `sync_voucher_ledger_entries_to_sql` calls
-loaded ~19,500 Company B rows that looked like entirely plausible
-Company A data — only a `get_company_info` check caught it, after the
+"Company A (2020)" while work was mid-way through Company B. Four `sync_voucher_ledger_entries_to_sql` calls
+loaded ~19,500 Company A rows that looked like entirely plausible
+Company B data — only a `get_company_info` check caught it, after the
 fact, by chance.
 
 Fixed by having every sync/query tool ask Tally which company is actually
@@ -434,7 +437,7 @@ or whatever `set_period` last set) can constrain what a canned `REPORTNAME`
 report returns, independent of the `SVFROMDATE`/`SVTODATE` passed in the
 request — a `TYPE=Collection` query, like the one `get_vouchers` now uses,
 doesn't have this dependency (confirmed: it correctly returned 0 for 2023
-even though Company A's active period was FY2024).
+even though Company B's active period was FY2024).
 
 This raised a real question about the other 9 report tools built the same
 session (`get_cash_flow`, `get_funds_flow`, `get_ratio_analysis`,
@@ -443,7 +446,7 @@ session (`get_cash_flow`, `get_funds_flow`, `get_ratio_analysis`,
 — they all still use the same canned-`REPORTNAME` mechanism the broken Day
 Book used, and had only been checked with date ranges *inside* the
 currently active period. Checked live: requesting 2023 (fully outside
-Company A's active FY2024 period) on each of the 8 period-based ones
+Company B's active FY2024 period) on each of the 8 period-based ones
 correctly returned genuinely null/empty data, distinct from their 2024
 results — not the "same fixed wrong answer regardless of range" pattern
 Day Book had. `get_reorder_status` returned identical results for 2023 and

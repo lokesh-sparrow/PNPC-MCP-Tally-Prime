@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 type Period = { from: string; to: string };
 
-type Running = { company: string; period?: Period; answers: Map<string, Promise<string>>; guid?: string; lastId?: string; sent?: string; notes?: string[] };
+type Running = { company: string; url?: string; period?: Period; answers: Map<string, Promise<string>>; guid?: string; lastId?: string; sent?: string; notes?: string[]; godowns?: Map<string, string> };
 
 const running = new AsyncLocalStorage<Running>();
 let chosenCompany: string | undefined;
@@ -15,7 +15,17 @@ let chosenPeriod: Period | undefined;
 
 export const requestCompany = (): string | undefined => running.getStore()?.company ?? chosenCompany;
 export const pinnedCompany = (): string | undefined => running.getStore()?.company;
+// The Tally window this call works with, settled once when it starts.
+export const pinnedAddress = (): string | undefined => running.getStore()?.url;
 export const sessionCompany = (): string | undefined => chosenCompany;
+
+// Several people can share the HTTP server, and one's set_company would redirect
+// another's posting: there every change has to name its company.
+let shared = false;
+export const isShared = (): boolean => shared;
+export function shareSession(): void {
+  shared = true;
+}
 
 export function chooseCompany(name: string | undefined): void {
   chosenCompany = name;
@@ -29,8 +39,8 @@ export function choosePeriod(period: Period | undefined): void {
 // The period used where a read has no dates of its own.
 export const requestPeriod = (): Period | undefined => chosenPeriod ?? running.getStore()?.period;
 
-export function runForCompany<T>(company: string, period: Period | undefined, work: () => Promise<T>, guid?: string): Promise<T> {
-  return running.run({ company, period, guid, answers: new Map() }, work);
+export function runForCompany<T>(company: string, period: Period | undefined, work: () => Promise<T>, guid?: string, url?: string): Promise<T> {
+  return running.run({ company, period, guid, url, answers: new Map() }, work);
 }
 
 // The financial year the latest entry falls in. Left to itself Tally answers
@@ -74,6 +84,13 @@ export function addContext(xml: string): string {
 export function answersSoFar(): Map<string, Promise<string>> | undefined {
   return running.getStore()?.answers;
 }
+
+// Item lines (lower case) of the voucher being edited, with the godown they are in.
+export function rememberGodowns(godowns: Map<string, string>): void {
+  const now = running.getStore();
+  if (now) now.godowns = godowns;
+}
+export const godownThere = (item: string): string | undefined => running.getStore()?.godowns?.get(item.trim().toLowerCase());
 
 // The one voucher meant, when its type, number and date fit more than one.
 export const wantedGuid = (): string | undefined => running.getStore()?.guid;

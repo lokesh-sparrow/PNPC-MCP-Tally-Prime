@@ -12,21 +12,22 @@
             <VOUCHERTYPENAME>Delivery Note</VOUCHERTYPENAME>
             <VCHENTRYMODE>Item Invoice</VCHENTRYMODE>
             <ISINVOICE>No</ISINVOICE>
-            {% if reference %}<REFERENCE>{{ reference }}</REFERENCE>{% endif %}
-            {% if referenceDate %}<REFERENCEDATE>{{ referenceDate }}</REFERENCEDATE>{% endif %}
+            {% if reference is not undefined and reference is not none %}<REFERENCE>{{ reference }}</REFERENCE>{% endif %}
+            {% if referenceDate is not undefined and referenceDate is not none %}<REFERENCEDATE>{{ referenceDate }}</REFERENCEDATE>{% endif %}
             {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
             <PARTYNAME>{{ partyLedger }}</PARTYNAME>
             <PARTYLEDGERNAME>{{ partyLedger }}</PARTYLEDGERNAME>
-            {% if buyerTrn %}<TRADERCONSVATTINNO>{{ buyerTrn }}</TRADERCONSVATTINNO>
+            {% if buyerTrn is not undefined and buyerTrn is not none %}<TRADERCONSVATTINNO>{{ buyerTrn }}</TRADERCONSVATTINNO>
             <BASICBUYERSSALESTAXNO>{{ buyerTrn }}</BASICBUYERSSALESTAXNO>{% endif %}
-            {% if buyerState %}<STATENAME>{{ buyerState }}</STATENAME>{% endif %}
-            {% if buyerCountry %}<COUNTRYOFRESIDENCE>{{ buyerCountry }}</COUNTRYOFRESIDENCE>{% endif %}
-            {% if placeOfSupplyEmirate %}<EMIRATEPOS>{{ placeOfSupplyEmirate }}</EMIRATEPOS>{% endif %}
-            {% if placeOfSupplyCountry %}<PLACEOFSUPPLYCOUNTRY>{{ placeOfSupplyCountry }}</PLACEOFSUPPLYCOUNTRY>{% endif %}
+            {% if buyerState is not undefined and buyerState is not none %}<STATENAME>{{ buyerState }}</STATENAME>{% endif %}
+            {% if buyerCountry is not undefined and buyerCountry is not none %}<COUNTRYOFRESIDENCE>{{ buyerCountry }}</COUNTRYOFRESIDENCE>{% endif %}
+            {% if placeOfSupplyEmirate is not undefined and placeOfSupplyEmirate is not none %}<EMIRATEPOS>{{ placeOfSupplyEmirate }}</EMIRATEPOS>{% endif %}
+            {% if placeOfSupplyCountry is not undefined and placeOfSupplyCountry is not none %}<PLACEOFSUPPLYCOUNTRY>{{ placeOfSupplyCountry }}</PLACEOFSUPPLYCOUNTRY>{% endif %}
             {% for item in items %}<ALLINVENTORYENTRIES.LIST>
               <STOCKITEMNAME>{{ item.stockItem }}</STOCKITEMNAME>
               <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
               <RATE>{{ item.rate }}/{{ item.unit }}</RATE>
+              {% if item.discountPercent %}<DISCOUNT>{{ item.discountPercent }}</DISCOUNT>{% endif %}
               <AMOUNT>{{ item.amount }}</AMOUNT>
               <ACTUALQTY> {{ item.qty }} {{ item.unit }}</ACTUALQTY>
               <BILLEDQTY> {{ item.qty }} {{ item.unit }}</BILLEDQTY>

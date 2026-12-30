@@ -5,13 +5,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { asText, balanceSheet, bills, monthly, ratios, receiptsAndPayments, trialBalance } from "../dist/statements.js";
-import { leaves, lostFields, missingFrom, sameValue } from "../dist/kept.js";
+import { contentOf, leaves, lostFields, missingFrom, sameValue } from "../dist/kept.js";
+import { assertAcceptable } from "../dist/guard.js";
 import { cleanTallyResult, extractRecords } from "../dist/clean.js";
 import { clearOfEdges, tallyRequestText } from "../dist/tally.js";
 import { matches } from "../dist/search.js";
 import { pairUp } from "../dist/accounts.js";
 import { buildReturn } from "../dist/gst.js";
-import { asItWas } from "../dist/changes.js";
+import { asItWas, undoChanges } from "../dist/changes.js";
 import { keepChange, readChanges } from "../dist/undo.js";
 import { companiesIn } from "../dist/finder.js";
 import { currencyNote, inCurrency, pending, worldCurrency } from "../dist/currency.js";
@@ -24,7 +25,7 @@ import { normalizeDate } from "../dist/dates.js";
 import { checkImportResult, tools } from "../dist/tools.js";
 import { render } from "../dist/templates.js";
 
-const opts = { cleared: new Set(), canSetDiscount: false, discountGiven: false, batchGiven: false, isItemTool: false };
+const opts = { cleared: new Set(), canSetDiscount: false, items: [], billTypeGiven: new Set(), taxRemoved: false, isItemTool: false };
 const line = (ledger, amount, more = "") =>
   `<ALLLEDGERENTRIES.LIST><LEDGERNAME>${ledger}</LEDGERNAME><ISDEEMEDPOSITIVE>${amount < 0 ? "Yes" : "No"}</ISDEEMEDPOSITIVE><AMOUNT>${amount}</AMOUNT>${more}</ALLLEDGERENTRIES.LIST>`;
 const bill = (name, amount, type = "Agst Ref") => `<BILLALLOCATIONS.LIST><NAME>${name}</NAME><BILLTYPE>${type}</BILLTYPE><BILLID>7</BILLID><AMOUNT>${amount}</AMOUNT></BILLALLOCATIONS.LIST>`;
@@ -330,6 +331,12 @@ test("reports come as plain rows with totals", () => {
   assert.throws(() => trialBalance({ ENVELOPE: { DSPACCNAME: named("A", "B"), DSPACCINFO: [{}] } }), /can't read safely/);
 });
 
+test("bills in another currency count at their value in the books", () => {
+  const r = bills({ ENVELOPE: { BILLFIXED: [{ BILLPARTY: "A", BILLREF: "1" }, { BILLPARTY: "B", BILLREF: "2" }, { BILLPARTY: "C", BILLREF: "3" }], BILLCL: ["-$ 500.00 @ ₹ 85.60/$  = -₹ 42800.00", -100, "$ x"] } }, "receivable");
+  assert.deepEqual([r.rows[0].amount, r.total, r.rows[2].amountInTally], [42800, 42900, "$ x"]);
+  assert.match(r.notInTotal, /1 bills/);
+});
+
 test("receipts and payments add up to the closing balance", () => {
   const amt = (RPMAINAMT, RPSUBAMT) => ({ RPMAINAMT, RPSUBAMT });
   const r = receiptsAndPayments({ ENVELOPE: { DSPACCNAME: named("Opening Balance", "Bank Accounts", "Sales", "Shop", "Expenses", "Rent", "Closing Balance", "Bank Accounts"), RPAMT: [amt(-100, null), amt(null, -100), amt(-50, null), amt(null, -50), amt(30, null), amt(null, 30), amt(120, null), amt(null, -120)] } });
@@ -397,6 +404,7 @@ async function withPretendTally(work, { pinned = true } = {}) {
       sent.push(asked);
       return new Response("<RESPONSE><CREATED>1</CREATED><ALTERED>0</ALTERED></RESPONSE>");
     }
+    if (asked.includes("Company") && !asked.includes("<IMPORTDATA>")) return reply('<COMPANY NAME="Test"><NAME>Test</NAME></COMPANY>');
     const type = /<TYPE>([^<]*)<\/TYPE>\s*(?:<CHILDOF|<FETCH|<COMPUTE|<FILTER)/.exec(asked)?.[1] ?? /<COLLECTION[^>]*>\s*<TYPE>([^<]*)/.exec(asked)?.[1];
     if (type === "Voucher") return reply(asked.includes("$MasterID = 7") ? "<VOUCHER VCHTYPE=\"Journal\"><MASTERID> 7</MASTERID><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME></VOUCHER>" : "");
     return reply((has[type] ?? []).map((n) => `<X NAME="${n}"><NAME>${n}</NAME></X>`).join(""));
@@ -428,6 +436,7 @@ test("an entry Tally would reject never leaves", async () => {
     [fresh("20261210", line("Rent", -5), line("Bank", 4)), /differ by 1/],
     [fresh("20261210", line("Nobody", -5), line("Bank", 5)), /Ledger 'Nobody' was not found/],
     ['<UNIT NAME="Nos of 12 Nos" ACTION="Create"><NAME>Nos of 12 Nos</NAME><BASEUNITS>Nos</BASEUNITS><ADDITIONALUNITS>Nos</ADDITIONALUNITS></UNIT>', /made of 'Nos' twice/],
+    ['<UNIT NAME="Pcs" ACTION="Create"><NAME>Pcs</NAME><ORIGINALNAME>Pcs</ORIGINALNAME></UNIT>', /formal name 'Pcs' is its own symbol/],
     ['<LEDGER NAME="Bank" ACTION="Create"><NAME>Bank</NAME></LEDGER>', /already in Tally/],
     ['<LEDGER NAME="Gone" ACTION="Alter"><NAME>Gone</NAME></LEDGER>', /isn't in Tally/],
     ['<LEDGER NAME="Gone" ACTION="Delete"><NAME>Gone</NAME></LEDGER>', /isn't in Tally/],
@@ -520,3 +529,40 @@ test("the GST return is worked out from the lines", () => {
 });
 
 test("companies are read from Tally's answer", () => assert.deepEqual(companiesIn('<COMPANY NAME="A &amp; B" RESERVEDNAME=""><COMPANY NAME="C">'), ["A & B", "C"]));
+
+test("undo stops when the voucher was edited in Tally afterwards", async () => {
+  const voucher = (narration, extra = "") => `<GUID>g</GUID><MASTERID>77</MASTERID><DATE>20261210</DATE><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME><VOUCHERNUMBER>4</VOUCHERNUMBER><NARRATION>${narration}</NARRATION>${extra}` + line("Rent", -5) + line("Bank", 5);
+  let inTally = voucher("new");
+  const ask = async () => `<ENVELOPE><VOUCHER X="1">${inTally}</VOUCHER></ENVELOPE>`;
+  let saves = 0;
+  const save = async () => (saves++, (inTally = voucher("old")), "Success: altered 1");
+  const change = (id, after) => keepChange({ id, at: new Date().toISOString(), company: "Undo Co", action: "Alter", type: "Journal", number: "4", date: "20261210", masterId: 77, before: voucher("old"), after });
+
+  change("u1", contentOf(voucher("new")));
+  inTally = voucher("new", "<REFERENCE>typed by hand</REFERENCE>");
+  const stopped = await undoChanges(["u1"], "Undo Co", ask, save);
+  assert.deepEqual([stopped.undone, saves], [0, 0]);
+  assert.match(stopped.problems[0], /edited in Tally after this change \(reference\)/);
+
+  inTally = voucher("new").replace("<VOUCHERNUMBER>4<", "<VOUCHERNUMBER>5<") + "<ALTERID>99</ALTERID>";
+  assert.equal((await undoChanges(["u1"], "Undo Co", ask, save)).undone, 1, "a new number or Tally's own marks are no edit");
+
+  change("u2", undefined);
+  inTally = voucher("new");
+  assert.match((await undoChanges(["u2"], "Undo Co", ask, save)).problems[0], /isn't known/);
+  assert.equal((await undoChanges(["u2"], "Undo Co", ask, save, undefined, true)).undone, 1, "only when told to");
+
+  // Its number was given to another voucher after it was deleted.
+  keepChange({ id: "u3", at: new Date().toISOString(), company: "Undo Co", action: "Delete", type: "Journal", number: "4", date: "20261210", masterId: 77, before: voucher("old") });
+  const gone = async () => "<ENVELOPE></ENVELOPE>";
+  const before = saves;
+  const twice = await undoChanges(["u3"], "Undo Co", gone, save, undefined, false, async (type, number) => type === "Journal" && number === "4");
+  assert.match(twice.problems[0], /another Journal has the number 4 now/);
+  assert.equal(saves, before);
+});
+
+test("lines sent with an edit have to balance", async () => {
+  const there = async () => `<COLLECTION><VOUCHER><MASTERID>5</MASTERID><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME></VOUCHER></COLLECTION>`;
+  const xml = `<SVCURRENTCOMPANY>X</SVCURRENTCOMPANY><VOUCHER DATE="20261210" TAGNAME="MASTER ID" TAGVALUE="5" VCHTYPE="Journal" ACTION="Alter">${line("Rent", -5)}${line("Bank", 4)}</VOUCHER>`;
+  await assert.rejects(assertAcceptable(xml, there), /differ by 1/);
+});

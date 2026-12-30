@@ -99,7 +99,7 @@ export function namesIn(xml: string): Names {
 }
 
 // Throws with every problem found, having sent nothing.
-export async function precheckWrite(xml: string, booksFrom: string): Promise<void> {
+export async function precheckWrite(xml: string, booksFrom: string, yearStart: string): Promise<void> {
   const problems: string[] = [];
   const vouchers = writtenVouchers(xml);
   for (const [type, list] of namesIn(xml)) {
@@ -122,7 +122,7 @@ export async function precheckWrite(xml: string, booksFrom: string): Promise<voi
     const type = childText(inner, "VOUCHERTYPENAME");
     if (!number || !/ACTION="Create"/.test(attrs) || problems.length > 0) continue;
     // Numbers normally restart each financial year.
-    let from = date.slice(0, 4) + (booksStart.slice(4) || "0101");
+    let from = date.slice(0, 4) + (yearStart.slice(4) || "0101");
     if (from > date) from = shift(from, -1);
     const used = await listObjects(
       "Voucher",
