@@ -1,0 +1,19 @@
+<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        {% for name in names %}<TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <{{ tag }} NAME="{{ name }}" ACTION="Alter">
+            <NAME>{{ name }}</NAME>
+            <ISCOSTCENTRESON>{{ "Yes" if on else "No" }}</ISCOSTCENTRESON>
+          </{{ tag }}>
+        </TALLYMESSAGE>
+        {% endfor %}
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

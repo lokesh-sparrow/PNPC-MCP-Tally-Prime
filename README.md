@@ -8,7 +8,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/lokesh-sparrow/PNPC-MCP-Tally-Prime?sort=semver&style=for-the-badge&label=release&labelColor=0d1117&color=22d3ee)](https://github.com/lokesh-sparrow/PNPC-MCP-Tally-Prime/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/lokesh-sparrow/PNPC-MCP-Tally-Prime/total?style=for-the-badge&labelColor=0d1117&color=0ea5e9)](https://github.com/lokesh-sparrow/PNPC-MCP-Tally-Prime/releases)
-[![Tools](https://img.shields.io/badge/tools-87-2563eb?style=for-the-badge&labelColor=0d1117)](#available-tools-87-total)
+[![Tools](https://img.shields.io/badge/tools-105-2563eb?style=for-the-badge&labelColor=0d1117)](#available-tools-105-total)
 [![Clients](https://img.shields.io/badge/clients-5-06b6d4?style=for-the-badge&labelColor=0d1117)](#supported-platforms)
 [![License](https://img.shields.io/badge/license-ISC-6e7681?style=for-the-badge&labelColor=0d1117)](LICENSE)
 
@@ -18,7 +18,7 @@
 
 <br/>
 
-[**Prerequisites**](#prerequisites) · [**Install**](#setup-local) · [**Tools**](#available-tools-87-total) · [**Cloud setup**](#setup-cloud) · [**Playbook**](https://lokesh-sparrow.github.io/PNPC-MCP-Tally-Prime/tool-playbook.html)
+[**Prerequisites**](#prerequisites) · [**Install**](#setup-local) · [**Tools**](#available-tools-105-total) · [**Cloud setup**](#setup-cloud) · [**Playbook**](https://lokesh-sparrow.github.io/PNPC-MCP-Tally-Prime/tool-playbook.html)
 
 </div>
 
@@ -167,7 +167,7 @@ exposing it without opening a router port, and
 [docs/OAUTH_CONNECTORS.md](docs/OAUTH_CONNECTORS.md) for the OAuth login
 flow itself.
 
-## Available tools (87 total)
+## Available tools (105 total)
 
 You don't call these directly — just describe what you want in chat and Claude
 picks the right one. For a plain-English example prompt per tool, grouped by
@@ -190,24 +190,33 @@ machine-readable schemas: [docs/TOOLS.md](docs/TOOLS.md).
 | `get_cost_centres` | — | All cost centres |
 | `get_company_info` | — | Currently open company's details |
 | `get_vouchers` | `from`, `to`, `includeOptional?` | Day Book — vouchers in that date range |
-| `get_ledger_vouchers` | `ledgerName`, `from`, `to` | One ledger's movements with its opening balance; a ledger used on several lines of a voucher counts with all of them |
-| `get_profit_and_loss` | `from`, `to` | P&L statement |
-| `get_trial_balance` | `from`, `to` | Trial Balance |
-| `get_balance_sheet` | `asOf` | Balance Sheet as of a date |
-| `get_stock_summary` | `asOf` | Stock Summary as of a date |
-| `get_bills_receivable` | `asOf` | Outstanding Bills Receivable |
-| `get_bills_payable` | `asOf` | Outstanding Bills Payable |
-| `get_cash_flow` | `from`, `to` | Cash Flow statement — Tally's own canned report |
-| `get_funds_flow` | `from`, `to` | Funds Flow statement — Tally's own canned report |
-| `get_ratio_analysis` | `from`, `to` | Standard ratios (Current Ratio, Quick Ratio, Inventory/Debtors/Creditors Turnover, etc.) — Tally's own canned report |
-| `get_sales_register` | `from`, `to` | Month-by-month Sales voucher summary — Tally's own canned report |
-| `get_purchase_register` | `from`, `to` | Month-by-month Purchase voucher summary — Tally's own canned report |
-| `get_journal_register` | `from`, `to` | Month-by-month Journal voucher summary — Tally's own canned report |
-| `get_payment_register` | `from`, `to` | Month-by-month Payment voucher summary — Tally's own canned report |
-| `get_receipts_and_payments` | `from`, `to` | Combined cash/bank Receipts and Payments view — the closest reachable equivalent to Cash Book/Bank Book, which aren't reachable as standalone reports |
+| `get_ledger_vouchers` | `ledgerName`, `from`, `to` | One ledger's opening balance, movements and closing balance; a ledger used on several lines of a voucher counts with all of them |
+| `get_bill_ageing` | `side` (`receivable`/`payable`), `asOf`, `party?`, `agedFrom?` (`bill date`/`due date`), `buckets?` | Each customer's or supplier's balance split by age (0-30, 31-60, 61-90, over 90 days), the open bills behind it, and what isn't linked to a bill. Works for any past date |
+| `get_bank_reconciliation` | `bankLedger`, `asOf`, `from?` | Balance as per books, entries the bank hasn't cleared, and the balance the bank statement should show |
+| `get_uae_vat_return` | `from`, `to`, `emirateBy?` (`place of supply`/`company`) | VAT 201 working: standard-rated sales by emirate, reverse charge, expenses, net payable, and a list of entries that need a decision |
+| `check_books` | `from`, `to` | Things worth checking in a period: possible duplicates, repeated or missing numbers, missing or wrong TRNs, cash or bank below zero, wrong-side balances, suspense, On Account entries, missing narrations |
+| `search_vouchers` | `text?`, `amount?`, `minAmount?`, `maxAmount?`, `ledger?`, `party?`, `voucherType?`, `number?`, `from?`, `to?`, `limit?` | Finds vouchers by anything on them, such as words, amount, ledger, party, cheque or bill number |
+| `get_statement_of_account` | `party`, `from`, `to` | Opening balance, every entry with a running balance, closing balance and open bills by age, for one customer, supplier or ledger |
+| `get_profit_breakdown` | `from`, `to`, `by` (`month`/`cost centre`), `ledgerDetail?` | Income, expenses and profit side by side by month or by cost centre |
+| `get_gst_return` | `from`, `to`, `invoices?` | India: a working for GSTR-1 and GSTR-3B from the invoices, compared with the tax ledgers, with an HSN summary and a list of entries that need a decision |
+| `list_changes` | `limit?` | What this connector has posted, changed, deleted or cancelled in the company, newest first |
+| `get_profit_and_loss` | `from`, `to` | Income and expenses by ledger, opening and closing stock, and the net profit |
+| `get_trial_balance` | `from`, `to` | Trial Balance: debit and credit per group, with totals |
+| `get_balance_sheet` | `asOf` | Balance Sheet as of a date, per group, with both totals |
+| `get_stock_summary` | `asOf` | Opening (start of the financial year) and closing quantity and value per item as of a date, with totals; items with nothing in stock are left out and counted |
+| `get_bills_receivable` | `asOf` | Tally's own Bills Receivable list: open bills only, without receipts entered under a reference of their own. For what customers really owe use `get_bill_ageing` |
+| `get_bills_payable` | `asOf` | Tally's own Bills Payable list: open credit bills only. For what is really owed use `get_bill_ageing` |
+| `get_cash_flow` | `from`, `to` | Cash and bank month by month: inflow, outflow and net |
+| `get_funds_flow` | `from`, `to` | Working capital month by month: opening, closing and increase |
+| `get_ratio_analysis` | `from`, `to` | Tally's Ratio Analysis: working capital, turnover, profit percentages and more |
+| `get_sales_register` | `from`, `to` | Sales vouchers month by month: totals and a running total |
+| `get_purchase_register` | `from`, `to` | Purchase vouchers month by month: totals and a running total |
+| `get_journal_register` | `from`, `to` | How many journals each month, and how many cancelled |
+| `get_payment_register` | `from`, `to` | How many payments each month, and how many cancelled |
+| `get_receipts_and_payments` | `from`, `to` | Opening balance, receipts and payments by group, and closing balance of cash and bank |
 | `get_reorder_status` | `from`, `to` | Stock items that actually have a reorder level configured, and how their quantity stands against it — filtered down from Tally's own report, which returns every item regardless (confirmed live on a 10,770-item company) |
-| `get_vat_liability_summary` | `from`, `to` | UAE VAT liability for a period — Input/Output/RCM/other VAT ledgers found via Tally's own tax-type field or name pattern (whichever actually catches this company's real ledgers), plus a net total |
-| `get_gst_liability_summary` | `from`, `to` | India GST liability for a period — same hybrid approach as VAT, for CGST/SGST/IGST input/output/payable/receivable/RCM ledgers |
+| `get_vat_liability_summary` | `from`, `to` | UAE VAT ledgers: opening balance, what was posted in the period and closing balance, with input, output and reverse charge for the period |
+| `get_gst_liability_summary` | `from`, `to` | India GST ledgers: opening balance, what was posted in the period and closing balance, with input, output and reverse charge for the period |
 
 ### Write — vouchers
 
@@ -229,7 +238,15 @@ and **As Voucher**. See
 | `create_vouchers_batch` | `vouchers` (array, same shape as `create_voucher` but `narration` required and unique per `voucherType` across the batch), `chunkSize?` (default 10, max 50) | Posts many vouchers in one call for bulk work (hundreds of adjustment journals, etc). Splits into chunks and bulk-verifies each chunk against Tally afterward by (`voucherType`, `narration`) — not `voucherNumber`, confirmed live to be silently reassigned by Tally's own auto-series even when set explicitly — even on a client-side error/timeout, since that doesn't prove Tally didn't still create some of them — reporting exactly which vouchers landed and which didn't, so a partial failure can be retried precisely rather than blindly resending everything Each voucher also accepts the same `debitDescription`/`creditDescription` and per-entry `description` as `create_voucher`. |
 | `update_voucher` | `voucherType`, `voucherNumber`, `date`, `reference?`, `narration?`, `debitLedger`/`creditLedger`/`amount` **or** `entries?`, `debitDescription?`, `creditDescription?` | Replaces an existing voucher's entries/reference in place — matched by type + date + voucher number. What the edit doesn't mention stays as it is: narration, reference, buyer details, and each line's cost centre, bill reference, description and cheque details. Pass an empty value to remove one. The narration or another header detail can be changed on its own, without passing the lines. |
 | `delete_voucher` | `voucherType`, `voucherNumber`, `date` | Permanently deletes a voucher — no trace left, distinct from cancelling (which keeps it visible, marked Cancelled) |
-| `create_stock_journal` | `date`, `narration?`, `sources` (array of `stockItem`, `qty`, `rate`, `unit`, `godown?`, `batchName?`), `destinations` (same shape), `additionalCosts?` (array of `ledgerName`, `amount`, `allocationType?`), `voucherType?`, `voucherNumber?` | Creates a Stock Journal (or Manufacturing Journal, via `voucherType`) voucher moving inventory from one or more source items to one or more destination items — supports multiple raw materials in and multiple finished/by-products out in a single voucher, plus optional additional costs (labour, freight) folded into the produced items' valuation. Inventory-only, no ledger balance effect from `additionalCosts` itself — see the note below |
+| `set_bank_dates` | `bankLedger`, `entries` (`voucherType`, `voucherNumber`, `date`, `bankDate`, `guid?`) | Marks entries as cleared by the bank, up to 100 at a time, by setting their bank date. Nothing else on the vouchers changes |
+| `cancel_voucher` | `voucherType`, `voucherNumber`, `date`, `narration?`, `guid?` | Cancels a voucher: it keeps its number but no longer affects the books, so an issued invoice leaves no gap in the series |
+| `undo_changes` | `ids` | Takes changes back: an edited or cancelled voucher becomes what it was, a deleted one is put back, a new one is removed |
+| `edit_vouchers` | `find` (as in `search_vouchers`, or `guids`), `change` (`ledgerFrom`/`ledgerTo`, `narration`, `narrationFind`/`narrationReplace`, `narrationAdd`, `reference`), `from`, `to`, `apply?`, `limit?` | Makes the same change to many vouchers. Lists them first; `apply: true` saves, and every other field is compared afterwards |
+| `match_bank_statement` | `bankLedger`, `lines` (array of `date`, `amount`, `reference?`, `description?`), `daysApart?`, `apply?` | Compares a bank statement with a bank ledger: matched, not sure, only on the statement, only in Tally. `apply: true` sets the bank dates of the matched lines; it never posts entries |
+| `settle_bills` | `party`, `from`, `to`, `settle?` (array of `voucherType`, `voucherNumber`, `date`, `bills`), `apply?` | Puts receipts or payments left On Account against a party's open bills. Lists both sides first |
+| `set_cost_centres_on` | `ledgers?`, `groups?`, `on?` (default true) | Turns cost centres on (or off) for many ledgers at once, by name or whole group, and for the company if they are off there |
+| `assign_cost_centres` | `assignments` (array of `costCentre`, `ledgers?`, `groups?`), `from`, `to`, `voucherTypes?`, `replaceExisting?`, `voucherBox?`, `apply?`, `limit?` | Puts vouchers already in Tally under cost centres, by ledger: each line and the invoice's Cost Centre box. Lists the vouchers first; `apply: true` saves, and every other field is compared afterwards |
+| `create_stock_journal` | `date`, `narration?`, `sources` (array of `stockItem`, `qty`, `rate`, `unit`, `godown?`, `batchName?`), `destinations` (same shape), `voucherType?`, `voucherNumber?` | Creates a Stock Journal (or Manufacturing Journal, via `voucherType`) voucher moving inventory from one or more source items to one or more destination items — supports multiple raw materials in and multiple finished/by-products out in a single voucher. To add labour or freight to what is produced, include it in the destination's rate |
 | `update_stock_journal` | Same fields as `create_stock_journal`, plus required `voucherNumber` | Replaces an existing Stock Journal/Manufacturing Journal's source/destination lines in place |
 | `create_material_in` | `date`, `narration?`, `partyLedger`, `items` (array of `stockItem`, `qty`, `rate`, `unit`, `godown?`, `batchName?`), `voucherNumber?` | Creates a Material In voucher — stock received back from a job worker, tracked against their ledger without a real accounting posting. Verified live: stock quantity increases and the party ledger's balance stays unchanged |
 | `update_material_in` | Same fields as `create_material_in`, plus required `voucherNumber` | Replaces an existing Material In voucher's item lines in place |
@@ -264,8 +281,6 @@ and **As Voucher**. See
 | `create_physical_stock` | `date`, `narration?`, `items` (array of `stockItem`, `actualQty`, `unit`, `godown?`, `batchName?`), `voucherNumber?` | Creates a Physical Stock voucher — updates the item's book quantity to match a physical count (that's the point of the voucher). Counting 95 of an item with 100 in stock closes it at 95. Doesn't post any monetary write-off for the shortage/excess value itself — see [Troubleshooting](docs/TROUBLESHOOTING.md) if you're on an older build than this |
 | `update_physical_stock` | Same fields as `create_physical_stock`, plus required `voucherNumber` | Replaces an existing Physical Stock voucher's counted lines in place |
 
-> ℹ️ **`additionalCosts` on `create_stock_journal`/`update_stock_journal`:** this does **not** post a real transaction against the named ledger — its balance stays unchanged. It's a costing/valuation instruction only, telling Tally's stock valuation reports to fold that amount into the produced item's effective cost. The actual expense (e.g. paying labour) still needs recording separately, e.g. via `create_voucher`.
-
 > ℹ️ **Shared voucher numbers:** a Payment 1 and a Receipt 1 on the same date are
 > no problem. Edits and deletes point Tally at the exact voucher by its internal id.
 
@@ -281,6 +296,7 @@ and **As Voucher**. See
 | `delete_stock_item` | `name` | Deletes a stock item (fails if it has transactions posted) |
 | `create_unit` | `symbol`, `formalName?`, `decimalPlaces?` **or** `baseUnit`+`additionalUnit`+`conversion` for a compound unit | Creates a Unit of Measure — simple (e.g. `'Kg'`) by default, or compound (e.g. `'Box of 12 Nos'`) when `baseUnit` is passed. Both simple units must already exist before creating the compound unit that references them — required before using a unit that doesn't exist yet |
 | `set_bill_of_materials` | `stockItem`, `componentListName?`, `basicQty?`, `unit?`, `components` (array of `stockItem`, `qty`, `unit`, `natureOfItem?`, `godown?`) | Attaches a recipe to an existing finished-goods stock item. Pure convenience layer over `create_stock_journal` — doesn't move stock or post anything itself. Verified live: attaches without error and causes no stock movement on its own. `natureOfItem`'s four values (`Component`/`Co-Product`/`By-Product`/`Scrap`) were each checked against Tally's own BoM screen — all map to the matching "Type of Item" label |
+| `create_currency` | `code?` (e.g. `USD`), `name?`, `symbol?`, `decimalPlaces?`, `decimalName?`, `symbolAfterAmount?` | Adds a currency to the company: any world currency by its three-letter code, or your own |
 | `create_godown` | `name`, `parent?` | Creates a Godown/Location, optionally nested under a parent godown — pass the parent's plain name, not a dotted path |
 | `create_cost_category` | `name`, `allocateToRevenue?`, `allocateToNonRevenue?` | Creates a Cost Category (grouping of cost centres) |
 | `create_cost_centre` | `name`, `category?`, `parent?` | Creates a Cost Centre for tagging voucher entries (see `create_voucher`'s cost centre fields) |
@@ -440,6 +456,19 @@ src/
   reads.ts        Reads from Tally: what is asked for, and how the answer becomes rows
   context.ts      Which company and period each request is for
   precheck.ts     Checks names, numbers and dates before anything is sent
+  numbering.ts    The next free voucher number, and a guard against posting twice
+  analysis.ts     Bill ageing, bank reconciliation, VAT return and book checks
+  costcentres.ts  Cost centres for many ledgers and vouchers at once
+  currency.ts     The company's currencies, and amounts in any of them
+  statements.ts   Tally's ready-made reports as plain rows with totals
+  search.ts       Finding vouchers, and one change on many of them
+  accounts.ts     Bank statement matching, settling bills, statements, profit breakdown
+  gst.ts          India: GSTR-1 and GSTR-3B working
+  changes.ts      Taking changes back (undo.ts keeps the copies)
+  finder.ts       Finds the port Tally is on
+  guard.ts        Before a write: would Tally reject it? Then it is not sent
+  kept.ts         After a write: was everything that was sent really saved?
+  brief.ts        The short tool texts assistants read
   validate.ts     Refuses calls with misspelt or missing fields
   preserve.ts     Puts back the details an edit doesn't mention
   clean.ts        Normalizes Tally's raw XML->JSON into predictable JSON
@@ -453,6 +482,7 @@ src/
   http-server.ts  HTTP entry point (remote clients)
 templates/
   *.xml.njk       Nunjucks templates for each Tally XML request shape
+test/             Automated tests that need no Tally (npm test)
 manifest.json     Claude Desktop Extension manifest (manifest_version 0.3)
 ```
 
@@ -470,9 +500,21 @@ manifest.json     Claude Desktop Extension manifest (manifest_version 0.3)
 - [docs/EXTENSION_PACKAGING.md](docs/EXTENSION_PACKAGING.md) — packaging as a Claude Desktop Extension
 - [skills/tally-doc-import](skills/tally-doc-import) — a Claude Skill that turns a folder of client paperwork (invoices, bank statements, credit/debit notes) into a reviewed batch of vouchers, using `preview_write`/`confirm_write` so nothing posts without approval
 
+## Currencies
+
+The company's own currency is read from Tally, and each report says which one its
+amounts are in. Entries in another currency count at the value Tally holds for
+them, with the original amount shown beside it.
+
+To post in another currency, say which one and the exchange rate: "invoice them
+USD 500 at 3.6725". It works for vouchers, invoices, notes, orders and batches,
+and a payment can mix currencies line by line. A currency the company doesn't
+have yet can be added by its code with `create_currency` (USD, KWD, JPY and the
+rest, each with its own number of decimals). The rate is always asked for, never
+assumed. An edit keeps the currency and rate a voucher already has.
+
 ## Roadmap / not yet supported
 
-- GST/VAT-specific statutory reports (e.g. GSTR-1, GSTR-3B, VAT return format)
 - One-click packaging (a `.mcpb` equivalent) for clients other than Claude Desktop — claude.ai, ChatGPT, and Grok are already reachable via the remote/OAuth setup above, but only through manual connector configuration; there's no installer for them the way `.mcpb` is for Claude Desktop
 
 ## License

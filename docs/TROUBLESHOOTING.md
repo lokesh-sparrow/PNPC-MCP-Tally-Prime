@@ -204,14 +204,28 @@ closes it at 95. If a stock item's balance looks wrong after a physical
 count made with an older version, recheck it and correct with a fresh
 `create_physical_stock` call or manually in Tally.
 
-### `additionalCosts` on a Stock/Manufacturing Journal doesn't change the ledger's balance
-This is expected, not a bug — verified twice (once via direct API
-testing, once by cross-checking a manually-created voucher's own exported
-JSON). The named ledger's balance genuinely does not move. `additionalCosts`
-is a costing/valuation instruction, telling Tally's stock reports to fold
-that amount into the produced item's effective cost — it is **not** a real
-accounting transaction. If labour/freight was actually paid, record that
-separately with `create_voucher`.
+### Taking back a change
+Ask Claude what it changed (`list_changes`) and to undo it (`undo_changes`). A copy
+of each voucher is kept before it is edited, cancelled or deleted, in
+`~/.pnpc-mcp-tally-prime/undo.jsonl` on your own computer, for 90 days. A deleted
+voucher comes back as a new entry, so a type that numbers itself may give it a new
+number. Changes to ledgers, items and other masters are not covered.
+
+### Tally is on another port, or in another window
+If Tally isn't at the address in the settings, ports 9000 to 9099 on this computer
+are tried. Reports then work as usual. A posting has to name its company, so that
+it can't go to the wrong one.
+
+### Adding labour or freight to a produced item's cost
+Tally doesn't take the additional cost lines of a stock journal through its
+gateway, so the tools don't offer them. Include the cost in the destination
+item's rate instead, and record the payment itself with `create_voucher`.
+
+### A voucher was added or deleted and later ones have new numbers
+Tally keeps an automatically numbered voucher type in date order, so a voucher
+added or removed in the middle renumbers the later ones. The connector says so
+when it happens. To fix numbers for good, set the voucher type to "Automatic
+(Manual Override)" or "Manual" in Tally.
 
 ### `create_unit` fails with "Master name contains invalid characters"
 A simple unit's symbol can't contain whitespace (e.g.

@@ -1,5 +1,5 @@
 import { render } from "./templates.js";
-import { childNodes, unescapeXml, XmlNode } from "./preserve.js";
+import { childNodes, toNumber, unescapeXml, XmlNode } from "./preserve.js";
 
 // Reading from Tally: ask for plain objects, then do the arithmetic, filtering
 // and formatting here. Each read is a request plus the function that turns
@@ -33,6 +33,20 @@ const clean = (raw: string) => unescapeXml(raw).replace(/&#\d+;/g, "").trim();
 export function numberIn(raw: string): number {
   const m = /(\(-\)|-)?\s*(\d[\d,]*(?:\.\d+)?|\.\d+)/.exec(raw);
   return m ? Number(m[2].replace(/,/g, "")) * (m[1] ? -1 : 1) : 0;
+}
+
+// Money: a foreign-currency amount counts at its value in the books.
+const amountIn = (raw: string) => (raw.includes("=") ? toNumber(raw) || 0 : numberIn(raw));
+
+// The part of an amount that is in another currency, if it is in one.
+export function foreignIn(raw: string): { symbol: string; amount: number; text: string } | undefined {
+  if (!/@.*=/.test(raw)) return undefined;
+  const text = raw.slice(0, raw.indexOf("@")).trim();
+  const figure = /\d[\d,]*(?:\.\d+)?/.exec(text);
+  if (!figure) return undefined;
+  const minus = /^(\(-\)|-)/.exec(text);
+  const symbol = (text.slice(minus?.[0].length ?? 0, figure.index) + text.slice(figure.index + figure[0].length)).trim();
+  return { symbol, amount: Number(figure[0].replace(/,/g, "")) * (minus ? -1 : 1), text };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -77,7 +91,7 @@ const deepNames = (nodes: XmlNode[], outer: string, inner: string) =>
 
 export type CollectionField = {
   name: string;
-  datatype?: "string" | "date" | "amount" | "number" | "boolean" | "quantity" | "rate";
+  datatype?: "string" | "date" | "amount" | "foreign" | "number" | "boolean" | "quantity" | "rate";
   // A TDL formula, for values that aren't simply a field of the same name.
   expression?: string;
 };
@@ -87,6 +101,9 @@ export type CollectionFilter = { name: string; expression: string };
 function convert(raw: string, datatype: CollectionField["datatype"]): unknown {
   switch (datatype) {
     case "amount":
+      return amountIn(raw);
+    case "foreign":
+      return foreignIn(raw)?.text;
     case "number":
     case "quantity":
     case "rate":
@@ -140,8 +157,8 @@ const ITEM_LINES = "AllInventoryEntries.AccountingAllocations";
 const isYes = (nodes: XmlNode[], tag: string) => first(nodes, tag) === "Yes";
 const inBooks = (v: XmlNode[]) => !isYes(v, "ISCANCELLED") && !isYes(v, "ISOPTIONAL");
 const ledgerLines = (v: XmlNode[]) =>
-  lists(v, "ALLLEDGERENTRIES").map((l) => ({ nodes: l, ledger: first(l, "LEDGERNAME"), amount: numberIn(first(l, "AMOUNT")) }));
-const total = (lines: { amount: number }[]) => Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+  lists(v, "ALLLEDGERENTRIES").map((l) => ({ nodes: l, ledger: first(l, "LEDGERNAME"), amount: amountIn(first(l, "AMOUNT")), foreign: foreignIn(first(l, "AMOUNT")) }));
+const total = (lines: { amount: number }[]) => Math.round(lines.reduce((s, l) => s + l.amount, 0) * 10000) / 10000;
 // Some vouchers list that ledger both ways, so the item lines are only added
 // when the voucher's own lines don't already balance.
 const allLines = (v: XmlNode[]) => {
@@ -149,8 +166,13 @@ const allLines = (v: XmlNode[]) => {
   if (Math.abs(total(own)) < 0.01) return own;
   const fromItems = lists(v, "ALLINVENTORYENTRIES")
     .flatMap((i) => lists(i, "ACCOUNTINGALLOCATIONS"))
-    .map((l) => ({ nodes: l, ledger: first(l, "LEDGERNAME"), amount: numberIn(first(l, "AMOUNT")) }));
+    .map((l) => ({ nodes: l, ledger: first(l, "LEDGERNAME"), amount: amountIn(first(l, "AMOUNT")), foreign: foreignIn(first(l, "AMOUNT")) }));
   return [...own, ...fromItems.filter((l) => l.ledger)];
+};
+const foreignTotal = (lines: { foreign?: { symbol: string; amount: number } }[]) => {
+  const symbol = lines[0]?.foreign?.symbol;
+  if (!symbol || lines.some((l) => l.foreign?.symbol !== symbol)) return {};
+  return { FOREIGN_AMOUNT: total(lines.map((l) => ({ amount: l.foreign!.amount }))), FOREIGN_CURRENCY: symbol };
 };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -263,6 +285,7 @@ function bankDetails(nodes: XmlNode[]): Row {
     INSTRUMENT_DATE: isoDate(first(b, "INSTRUMENTDATE")),
     BANK_NAME: first(b, "BANKNAME"),
     PAY_TO: first(b, "PAYMENTFAVOURING"),
+    BANK_DATE: isoDate(first(b, "BANKERSDATE")),
   }));
   return bank.length ? { BANK: bank } : {};
 }
@@ -289,6 +312,7 @@ export function ledgerMovements(ledger: string, from: string, to: string): ReadR
           ALTERNATE_LEDGER: lines.find((l) => !same(l.ledger, ledger))?.ledger ?? "",
           PARTY_LEDGER: first(v, "PARTYLEDGERNAME"),
           AMOUNT: total(own),
+          ...foreignTotal(own),
           NARRATION: first(v, "NARRATION"),
         },
       ];
@@ -316,7 +340,7 @@ export function voucherItems(from: string, to: string, includeOptional = false):
               STOCK_ITEM: first(i, "STOCK_ITEM"),
               QTY: numberIn(first(i, "QTY")),
               RATE: first(i, "RATE"),
-              AMOUNT: Math.abs(numberIn(first(i, "AMOUNT"))) * (first(i, "SIDE") === "Dr" ? -1 : 1),
+              AMOUNT: Math.abs(amountIn(first(i, "AMOUNT"))) * (first(i, "SIDE") === "Dr" ? -1 : 1),
               IS_DEEMED_POSITIVE: first(i, "INWARD") === "Yes" ? 1 : 0,
               BATCH: sub(i, "BATCH").map((b) => ({ GODOWN: first(b, "GODOWN"), BATCH: first(b, "BATCHNAME") })),
             })),
@@ -326,3 +350,7 @@ export function voucherItems(from: string, to: string, includeOptional = false):
     },
   };
 }
+
+// For reports that work on whole vouchers.
+export const textOf = first;
+export const ledgerLinesOf = allLines;

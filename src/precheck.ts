@@ -1,6 +1,6 @@
 import { tallyRequestText, parseTallyResponse } from "./tally.js";
 import { render } from "./templates.js";
-import { tdlText } from "./reads.js";
+import { objectsIn, tdlText } from "./reads.js";
 import { childNodes, childText, unescapeXml } from "./preserve.js";
 
 // Checks a write before it is sent. Tally doesn't just reject an entry with a
@@ -11,31 +11,30 @@ import { childNodes, childText, unescapeXml } from "./preserve.js";
 
 const plain = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
-async function listObjects(
+export async function listObjects(
   type: string,
   fetch: string,
   filter?: string,
-  range?: { from: string; to: string }
+  range?: { from: string; to: string },
+  ask: (request: string) => Promise<string> = tallyRequestText
 ): Promise<{ name: string; inner: string }[]> {
-  const text = await tallyRequestText(render("object-list.xml.njk", { type, fetch, filter, ...range }));
+  const text = await ask(render("object-list.xml.njk", { type, fetch, filter, ...range }));
   parseTallyResponse(text);
-  const tag = type.replace(/ /g, "").toUpperCase();
-  const re = new RegExp(`<${tag} (?:[^>]*? )?(?:NAME="([^"]*)")?[^>]*>([^]*?)</${tag}>`, "g");
-  return [...text.slice(text.indexOf("<COLLECTION")).matchAll(re)].map((m) => ({ name: unescapeXml(m[1] ?? ""), inner: m[2] }));
+  return objectsIn(text).map((o) => ({ name: o.name, inner: o.nodes.map((n) => n.full).join("") }));
 }
 
-export async function missingMasters(type: string, names: string[]): Promise<string[]> {
+export async function missingMasters(type: string, names: string[], ask: (request: string) => Promise<string> = tallyRequestText): Promise<string[]> {
   let left = [...new Map(names.map((n) => [plain(n), n.trim()])).values()];
   for (let i = 0; i < left.length; i += 20) {
     const part = left.slice(i, i + 20);
-    const found = new Set((await listObjects(type, "Name", part.map((n) => `$Name = ${tdlText(n)}`).join(" OR "))).map((o) => plain(o.name)));
+    const found = new Set((await listObjects(type, "Name", part.map((n) => `$Name = ${tdlText(n)}`).join(" OR "), undefined, ask)).map((o) => plain(o.name)));
     left = left.map((n) => (part.includes(n) && found.has(plain(n)) ? "" : n));
   }
   left = left.filter(Boolean);
   if (left.length === 0) return [];
   // Tally also accepts an alias wherever a name is expected.
   const known = new Set<string>();
-  for (const o of await listObjects(type, "Name,LanguageName")) {
+  for (const o of await listObjects(type, "Name,LanguageName", undefined, undefined, ask)) {
     known.add(plain(o.name));
     for (const m of o.inner.matchAll(/<NAME(?: [^>]*)?>([^<]*)<\/NAME>/g)) known.add(plain(unescapeXml(m[1])));
   }
@@ -83,11 +82,12 @@ function voucherNames(inner: string, names: Names): void {
 
 const shift = (yyyymmdd: string, years: number) => String(Number(yyyymmdd.slice(0, 4)) + years) + yyyymmdd.slice(4);
 
-// Throws with every problem found, having sent nothing.
-export async function precheckWrite(xml: string, booksFrom: string): Promise<void> {
-  const problems: string[] = [];
+const writtenVouchers = (xml: string) => [...xml.matchAll(/<VOUCHER ([^>]*)>([^]*?)<\/VOUCHER>/g)].filter((m) => !/ACTION="Delete"/.test(m[1]));
+
+// Every master a write refers to, by type.
+export function namesIn(xml: string): Names {
   const names: Names = new Map();
-  const vouchers = [...xml.matchAll(/<VOUCHER ([^>]*)>([^]*?)<\/VOUCHER>/g)].filter((m) => !/ACTION="Delete"/.test(m[1]));
+  const vouchers = writtenVouchers(xml);
   for (const m of vouchers) voucherNames(m[2], names);
   for (const [tag, fields] of Object.entries(IN_MASTER)) {
     for (const m of xml.matchAll(new RegExp(`<${tag} NAME="[^"]*" ACTION="(?:Create|Alter)"[^>]*>([^]*?)</${tag}>`, "g"))) {
@@ -95,7 +95,14 @@ export async function precheckWrite(xml: string, booksFrom: string): Promise<voi
       if (tag === "STOCKITEM") voucherNames(m[1], names);
     }
   }
-  for (const [type, list] of names) {
+  return names;
+}
+
+// Throws with every problem found, having sent nothing.
+export async function precheckWrite(xml: string, booksFrom: string): Promise<void> {
+  const problems: string[] = [];
+  const vouchers = writtenVouchers(xml);
+  for (const [type, list] of namesIn(xml)) {
     for (const name of await missingMasters(type, list)) problems.push(`${type} '${name}' was not found in Tally`);
   }
 

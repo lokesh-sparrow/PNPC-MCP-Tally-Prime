@@ -67,6 +67,7 @@
               {% if entry.bank %}<BANKALLOCATIONS.LIST>
                 <DATE>{{ entry.bank.tallyDate }}</DATE>
                 <INSTRUMENTDATE>{{ entry.bank.instrumentDate }}</INSTRUMENTDATE>
+                {% if entry.bank.bankDate %}<BANKERSDATE>{{ entry.bank.bankDate }}</BANKERSDATE>{% endif %}
                 <TRANSACTIONTYPE>{{ entry.bank.transactionType }}</TRANSACTIONTYPE>
                 {% if entry.bank.bankName %}<BANKNAME>{{ entry.bank.bankName }}</BANKNAME>{% endif %}
                 {% if entry.bank.payTo %}<PAYMENTFAVOURING>{{ entry.bank.payTo }}</PAYMENTFAVOURING>{% endif %}

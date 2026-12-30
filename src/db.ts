@@ -40,7 +40,7 @@ async function ensureSchema(): Promise<void> {
   if (!schemaReady) {
     schemaReady = db.exec(`
       CREATE TABLE IF NOT EXISTS ledgers (
-        name TEXT PRIMARY KEY,
+        name TEXT,
         parent TEXT,
         closing_balance NUMERIC,
         trn TEXT,
@@ -48,11 +48,11 @@ async function ensureSchema(): Promise<void> {
         country TEXT
       );
       CREATE TABLE IF NOT EXISTS groups (
-        name TEXT PRIMARY KEY,
+        name TEXT,
         parent TEXT
       );
       CREATE TABLE IF NOT EXISTS stock_items (
-        name TEXT PRIMARY KEY,
+        name TEXT,
         parent TEXT,
         closing_balance NUMERIC
       );

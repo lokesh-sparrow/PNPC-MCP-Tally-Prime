@@ -11,13 +11,6 @@
             <DATE>{{ tallyDate }}</DATE>
             <VOUCHERTYPENAME>{{ voucherType }}</VOUCHERTYPENAME>
             {% if narration is not undefined and narration is not none %}<NARRATION>{{ narration }}</NARRATION>{% endif %}
-            {% for cost in additionalCosts %}<LEDGERENTRIES.LIST>
-              <ADDLALLOCTYPE>{{ cost.allocationType }}</ADDLALLOCTYPE>
-              <LEDGERNAME>{{ cost.ledgerName }}</LEDGERNAME>
-              <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
-              <AMOUNT>-{{ cost.amount }}</AMOUNT>
-            </LEDGERENTRIES.LIST>
-            {% endfor %}
             {% for dest in destinations %}<INVENTORYENTRIESIN.LIST>
               <STOCKITEMNAME>{{ dest.stockItem }}</STOCKITEMNAME>
               <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>

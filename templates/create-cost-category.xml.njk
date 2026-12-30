@@ -9,8 +9,8 @@
         <TALLYMESSAGE xmlns:UDF="TallyUDF">
           <COSTCATEGORY NAME="{{ name }}" ACTION="Create">
             <NAME>{{ name }}</NAME>
-            <ALLOCATESTOREVENUE>{{ "Yes" if allocateToRevenue else "No" }}</ALLOCATESTOREVENUE>
-            <ALLOCATESTONONREVENUE>{{ "Yes" if allocateToNonRevenue else "No" }}</ALLOCATESTONONREVENUE>
+            <ALLOCATEREVENUE>{{ "Yes" if allocateToRevenue else "No" }}</ALLOCATEREVENUE>
+            <ALLOCATENONREVENUE>{{ "Yes" if allocateToNonRevenue else "No" }}</ALLOCATENONREVENUE>
           </COSTCATEGORY>
         </TALLYMESSAGE>
       </REQUESTDATA>

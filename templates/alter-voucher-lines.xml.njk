@@ -1,0 +1,23 @@
+<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER DATE="{{ tallyDate }}" TAGNAME="MASTER ID" TAGVALUE="{{ id }}" VCHTYPE="{{ voucherType }}" ACTION="Alter">
+            <VOUCHERTYPENAME>{{ voucherType }}</VOUCHERTYPENAME>
+            {% if narration is not undefined %}<NARRATION>{{ narration }}</NARRATION>
+            {% endif %}{% if reference is not undefined %}<REFERENCE>{{ reference }}</REFERENCE>
+            {% endif %}{% if partyLedger %}<PARTYLEDGERNAME>{{ partyLedger }}</PARTYLEDGERNAME>
+            {% endif %}{% if costCentre %}<COSTCENTRENAME>{{ costCentre }}</COSTCENTRENAME>
+            <ISCOSTCENTRE>Yes</ISCOSTCENTRE>
+            {% endif %}{{ lines | safe }}
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

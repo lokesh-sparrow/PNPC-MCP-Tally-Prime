@@ -1,0 +1,19 @@
+<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          {% if create %}<VOUCHER VCHTYPE="{{ voucherType }}" ACTION="Create">
+          {% else %}<VOUCHER DATE="{{ tallyDate }}" TAGNAME="MASTER ID" TAGVALUE="{{ id }}" VCHTYPE="{{ voucherType }}" ACTION="Alter">
+          {% endif %}{% if cancelled %}<ISCANCELLED>No</ISCANCELLED>
+          {% endif %}{{ body | safe }}
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

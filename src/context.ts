@@ -7,7 +7,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 type Period = { from: string; to: string };
 
-const running = new AsyncLocalStorage<{ company: string; period?: Period }>();
+type Running = { company: string; period?: Period; answers: Map<string, Promise<string>>; guid?: string; lastId?: string; sent?: string; notes?: string[] };
+
+const running = new AsyncLocalStorage<Running>();
 let chosenCompany: string | undefined;
 let chosenPeriod: Period | undefined;
 
@@ -27,8 +29,8 @@ export function choosePeriod(period: Period | undefined): void {
 // The period used where a read has no dates of its own.
 export const requestPeriod = (): Period | undefined => chosenPeriod ?? running.getStore()?.period;
 
-export function runForCompany<T>(company: string, period: Period | undefined, work: () => Promise<T>): Promise<T> {
-  return running.run({ company, period }, work);
+export function runForCompany<T>(company: string, period: Period | undefined, work: () => Promise<T>, guid?: string): Promise<T> {
+  return running.run({ company, period, guid, answers: new Map() }, work);
 }
 
 // The financial year the latest entry falls in. Left to itself Tally answers
@@ -65,4 +67,41 @@ export function addContext(xml: string): string {
   if (!vars) return xml;
   if (xml.includes("<STATICVARIABLES>")) return xml.replace("<STATICVARIABLES>", () => `<STATICVARIABLES>${vars}`);
   return xml.replace("</REPORTNAME>", () => `</REPORTNAME><STATICVARIABLES>${vars}</STATICVARIABLES>`);
+}
+
+// Within one tool call the same question is asked of Tally only once. Anything
+// written makes earlier answers out of date, so they are dropped.
+export function answersSoFar(): Map<string, Promise<string>> | undefined {
+  return running.getStore()?.answers;
+}
+
+// The one voucher meant, when its type, number and date fit more than one.
+export const wantedGuid = (): string | undefined => running.getStore()?.guid;
+
+// Tally's id for the voucher just saved, to read it back by.
+export function rememberSavedId(id: string): void {
+  const now = running.getStore();
+  if (now) now.lastId = id;
+}
+// Something the user should hear along with the result.
+export function addNote(text: string): void {
+  const now = running.getStore();
+  if (now) (now.notes ??= []).push(text);
+}
+export const notes = (): string[] => running.getStore()?.notes ?? [];
+
+// The last write as it was sent, to compare with what Tally kept of it.
+export function rememberSent(xml: string): void {
+  const now = running.getStore();
+  if (now) {
+    now.sent = xml;
+    now.lastId = undefined;
+  }
+}
+export const sentWrite = (): string | undefined => running.getStore()?.sent;
+export const savedId = (): string | undefined => running.getStore()?.lastId;
+
+export function withGuid<T>(guid: string | undefined, work: () => Promise<T>): Promise<T> {
+  const now = running.getStore();
+  return now ? running.run({ ...now, guid }, work) : work();
 }

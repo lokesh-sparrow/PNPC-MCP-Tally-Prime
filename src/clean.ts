@@ -15,28 +15,32 @@ function coerceValue(v: unknown): unknown {
   return trimmed;
 }
 
+const emptyToNull = (v: unknown) => (typeof v === "string" ? v.trim() || null : v);
+
 // Recursively clean: drop attribute-only "@_" keys, unwrap single-key wrappers,
 // coerce leaf strings to numbers/null where sensible.
-export function cleanTallyResult(input: unknown): unknown {
+export function cleanTallyResult(input: unknown, coerce: (v: unknown) => unknown = coerceValue): unknown {
   if (Array.isArray(input)) {
-    return input.map(cleanTallyResult);
+    return input.map((v) => cleanTallyResult(v, coerce));
   }
   if (isPlainObject(input)) {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(input)) {
       if (key.startsWith("@_")) continue; // drop XML attributes
-      out[key] = cleanTallyResult(value);
+      // A name or a bill number is text, even "1.50".
+      out[key] = cleanTallyResult(value, /(NAME|REF|PARTY|PERIOD)$/.test(key) ? emptyToNull : coerce);
     }
     return out;
   }
-  return coerceValue(input);
+  return coerce(input);
 }
 
 // Pulls the list of records out of the DATA/ROW shape produced by
 // the reads in reads.ts, and returns a flat
 // array regardless of whether Tally returned 0, 1, or many rows.
 export function extractRecords(parsed: unknown): unknown[] {
-  const cleaned = cleanTallyResult(parsed) as Record<string, unknown>;
+  // Figures are already numbers here (see reads.ts); what is still text stays text.
+  const cleaned = cleanTallyResult(parsed, emptyToNull) as Record<string, unknown>;
   // Data-type collection exports (buildCollectionXml) return DATA at the
   // response root — Tally does not wrap them in ENVELOPE/BODY the way it
   // does for report/import requests. Check both shapes to be safe.

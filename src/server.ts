@@ -6,8 +6,9 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { tools, handleTool } from "./tools.js";
+import { tools, reportWithCurrency } from "./tools.js";
 import { appendAuditEntry, pruneAuditLog, setActiveCompany } from "./audit.js";
+import { pruneChanges } from "./undo.js";
 import { checkPermission } from "./permissions.js";
 
 // Tools whose successful result tells us which Tally company is active —
@@ -21,7 +22,7 @@ function updateActiveCompanyFrom(name: string, args: Record<string, unknown>, te
       if (typeof companyName === "string" && companyName.length > 0) setActiveCompany(companyName);
     } else if (name === "get_company_info" || name === "get_health_check") {
       const parsed = JSON.parse(text);
-      const companyName = name === "get_health_check" ? parsed?.companyOpen : parsed?.DATA?.ROW?.NAME;
+      const companyName = name === "get_health_check" ? parsed?.companyOpen : parsed?.NAME;
       if (typeof companyName === "string" && companyName.length > 0) setActiveCompany(companyName);
     }
   } catch {
@@ -52,7 +53,10 @@ const READ_ONLY_TOOLS = new Set([
   // treated as read-only so it still works when read-only mode is on.
   // confirm_write is deliberately NOT here; it's the tool that actually posts.
   "preview_write",
+  "get_bill_ageing", "get_bank_reconciliation", "get_uae_vat_return", "check_books", "list_changes", "search_vouchers", "get_statement_of_account", "get_profit_breakdown", "get_gst_return",
 ]);
+
+const PLAN_FIRST = new Set(["edit_vouchers", "assign_cost_centres", "settle_bills", "match_bank_statement"]);
 
 function annotationsFor(toolName: string) {
   if (READ_ONLY_TOOLS.has(toolName)) {
@@ -64,7 +68,7 @@ function annotationsFor(toolName: string) {
     // never a safe repeat (a used-up preview_id fails rather than reposting).
     return { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
   }
-  if (toolName.startsWith("delete_")) {
+  if (toolName.startsWith("delete_") || toolName === "cancel_voucher") {
     // Deleting an already-gone target converges to the same end state either way.
     return { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
   }
@@ -88,6 +92,7 @@ function annotationsFor(toolName: string) {
 // (http-server.ts, for remote/cloud use).
 export function createServer(): Server {
   pruneAuditLog();
+  pruneChanges();
 
   const server = new Server(
     { name: "pnpc-mcp-tally-prime", version: SERVER_VERSION },
@@ -105,7 +110,8 @@ export function createServer(): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
     const { name, arguments: args } = req.params;
-    const isReadOnly = READ_ONLY_TOOLS.has(name);
+    // These only list what they would do until they are told to apply it.
+    const isReadOnly = READ_ONLY_TOOLS.has(name) || (PLAN_FIRST.has(name) && (args as { apply?: unknown } | undefined)?.apply !== true);
     const start = Date.now();
 
     const denial = checkPermission(name, isReadOnly);
@@ -123,7 +129,7 @@ export function createServer(): Server {
     }
 
     try {
-      const text = await handleTool(name, (args ?? {}) as Record<string, unknown>);
+      const { text, note } = await reportWithCurrency(name, (args ?? {}) as Record<string, unknown>);
       updateActiveCompanyFrom(name, (args ?? {}) as Record<string, unknown>, text);
       appendAuditEntry({
         ts: new Date().toISOString(),
@@ -134,7 +140,7 @@ export function createServer(): Server {
         durationMs: Date.now() - start,
         args: args ?? {},
       });
-      return { content: [{ type: "text", text }] };
+      return { content: [{ type: "text", text }, ...(note ? [{ type: "text", text: note }] : [])] };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       appendAuditEntry({

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Tally Connector Playbook</title>
-<meta name="description" content="Plain-English example prompts for all 87 tools in the PNPC-MCP-Tally-Prime connector, organized by category, for use in Claude Desktop chat.">
+<meta name="description" content="Plain-English example prompts for all 105 tools in the PNPC-MCP-Tally-Prime connector, organized by category, for use in Claude Desktop chat.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📒</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
@@ -353,15 +353,15 @@
     <p class="eyebrow"><a href="https://github.com/lokesh-sparrow/PNPC-MCP-Tally-Prime#readme">PNPC-MCP-Tally-Prime</a> · Claude Desktop chat</p>
     <h1>The Tally Connector Playbook</h1>
     <p class="lede">
-      Every one of the 87 tools this connector gives Claude, with a plain-English
+      Every one of the 105 tools this connector gives Claude, with a plain-English
       example of the sentence you'd actually type in a Claude Desktop chat to use it.
       Nothing here is a command syntax — Claude reads your request and picks the
       right tool itself.
     </p>
     <div class="stat-row">
-      <div class="stat"><span class="n">87</span><span class="label">tools total</span></div>
+      <div class="stat"><span class="n">105</span><span class="label">tools total</span></div>
       <div class="stat"><span class="n">7</span><span class="label">categories</span></div>
-      <div class="stat"><span class="n">v1.14.5</span><span class="label">current release</span></div>
+      <div class="stat"><span class="n">v1.14.6</span><span class="label">current release</span></div>
     </div>
   </header>
 
@@ -419,7 +419,16 @@
         ["get_reorder_status", "Stock items with a reorder level set, and how they stand against it.", "Which items are below their reorder level?"],
         ["get_vat_liability_summary", "UAE VAT position for a period — Input, Output, Reverse Charge, running total.", "What's our VAT liability for this quarter?"],
         ["get_gst_liability_summary", "India GST position for a period, same shape as the VAT summary.", "What's our GST liability for this quarter?"],
-        ["get_ledger_vouchers", "Every voucher posted to one specific ledger in a date range.", "Show me every transaction on the ABC Trading LLC ledger this year"]
+        ["get_ledger_vouchers", "Every voucher posted to one specific ledger in a date range.", "Show me every transaction on the ABC Trading LLC ledger this year"],
+        ["get_bill_ageing", "Who owes money and for how long, or whom we owe.", "Who owes us for more than 60 days as of 30 November?"],
+        ["get_bank_reconciliation", "What the bank hasn't cleared yet, and what the statement should show.", "Do the bank reconciliation for our main bank account as of month end"],
+        ["get_uae_vat_return", "A VAT 201 working by emirate, with entries that need a decision.", "Prepare the VAT return working for this quarter"],
+        ["check_books", "Things worth checking before closing a period.", "Check the books for November for duplicates and missing TRNs"],
+        ["search_vouchers", "Finds an entry by anything you remember about it.", "Find the payment of 5,250 with cheque 000123"],
+        ["get_statement_of_account", "A customer's or supplier's statement with a running balance.", "Make a statement of account for ABC Trading for this year"],
+        ["get_profit_breakdown", "Profit side by side by month or cost centre.", "Compare our profit month by month this year"],
+        ["get_gst_return", "A GSTR-1 and GSTR-3B working with an HSN summary.", "Prepare the GST return working for May"],
+        ["list_changes", "Shows what was changed through this connector.", "What did you change in Tally today?"]
       ]
     },
     {
@@ -431,6 +440,14 @@
         ["create_vouchers_batch", "Posts many vouchers in one call — chunked, with each chunk verified against Tally afterward — for bulk work like hundreds of adjustment journals.", "Post these 400 balance-confirmation adjustment journals in batches of 10"],
         ["update_voucher", "Edits an existing plain voucher's amount, ledgers, or narration.", "That payment to ABC Trading LLC dated 5 March — change the amount to AED 5,500"],
         ["delete_voucher", "Permanently removes a voucher.", "Delete Payment voucher number 214 dated 5 March"],
+        ["set_bank_dates", "Marks entries as cleared by the bank.", "These five payments cleared on the dates in this statement, update them"],
+        ["cancel_voucher", "Cancels an invoice but keeps its number.", "Cancel invoice 145, the customer changed the order"],
+        ["undo_changes", "Takes back changes made through this connector.", "Undo the last three changes"],
+        ["edit_vouchers", "Makes one change on many vouchers at once.", "Move all Uber payments this year from Travel to Local Conveyance"],
+        ["match_bank_statement", "Compares a bank statement with Tally.", "Match this bank statement and tell me what is missing in Tally"],
+        ["settle_bills", "Puts On Account receipts against the right bills.", "Show what ABC Trading paid on account and settle it against their oldest invoice"],
+        ["set_cost_centres_on", "Switches cost centres on for many ledgers at once.", "Turn on cost centres for all ledgers under Indirect Expenses"],
+        ["assign_cost_centres", "Puts existing vouchers under cost centres, by ledger.", "Move this year's rent and salary entries to the Dubai cost centre"],
         ["create_sales_invoice", "A real Sales invoice with stock item lines and optional VAT.", "Create a sales invoice to XYZ LLC for 10 units of Item A at AED 100 each, plus 5% VAT"],
         ["update_sales_invoice", "Replaces an existing Sales invoice's item lines.", "Sales invoice number 88 to XYZ LLC — change the quantity to 15 units"],
         ["create_purchase_invoice", "A real Purchase invoice with stock item lines and optional VAT.", "Record a purchase invoice from ABC Supplies for 20 units of Item B at AED 50 each"],
@@ -491,6 +508,7 @@
         ["create_group", "A new account group, or renames/reparents an existing one.", "Create a group called 'Staff Loans' under Current Assets"],
         ["create_stock_group", "A new category stock items get filed under.", "Create a stock group called 'Electronics' under Primary"],
         ["create_unit", "A new unit of measure, simple or compound (e.g. a Box of 12).", "Create a unit called 'Box' that's a compound of 12 Nos"],
+        ["create_currency", "Adds a currency, such as US Dollar or Kuwaiti Dinar.", "Add Kuwaiti Dinar to this company"],
         ["create_godown", "A new warehouse/location.", "Create a godown called 'Sharjah Warehouse'"],
         ["create_cost_category", "A new grouping of cost centres (e.g. Branch, Project).", "Create a cost category called 'Projects'"],
         ["create_cost_centre", "A new cost centre for tagging entries (department, branch, project).", "Create a cost centre called 'Marketing' under the Projects category"],

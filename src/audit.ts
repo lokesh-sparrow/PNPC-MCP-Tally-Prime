@@ -69,12 +69,15 @@ function sleepSync(ms: number): void {
 // Runs fn() with a cross-process exclusive lock held. This call happens
 // after the Tally operation it's recording has already completed (see
 // server.ts) — it only delays this response reaching the caller, so it's
-// safe to retry indefinitely rather than give up and run unlocked, which
-// would silently reopen the exact race this exists to prevent. The only
-// way out of a stuck lock is LOCK_STALE_MS: if its owner crashed without
-// releasing it, any waiter eventually steals it and proceeds normally.
+// safe to wait rather than run unlocked, which would silently reopen the exact
+// race this exists to prevent. If its owner crashed without releasing it, a
+// waiter steals it after LOCK_STALE_MS. Past LOCK_WAIT_MS the folder can't be
+// written to at all, so the entry is given up instead of hanging the connector.
+const LOCK_WAIT_MS = LOCK_STALE_MS + 5_000;
 function withLock<T>(fn: () => T): T {
+  const start = Date.now();
   for (;;) {
+    if (Date.now() - start > LOCK_WAIT_MS) throw new Error("The activity log can't be written to.");
     let fd: number;
     try {
       fd = openSync(LOCK_PATH, "wx"); // atomic create-if-absent

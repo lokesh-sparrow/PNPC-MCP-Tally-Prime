@@ -1,6 +1,7 @@
 // Checks a tool's arguments against its own published schema before anything
 // runs. A misspelt or missing field used to be ignored: a stock count sent as
 // "qty" instead of "actualQty" was saved as a count of 0 (seen live).
+import { normalizeDate } from "./dates.js";
 
 type Schema = {
   type?: string;
@@ -25,6 +26,10 @@ function check(value: unknown, schema: Schema, path: string, problems: string[])
     return value;
   }
   if (type === "number" && !Number.isFinite(value as number)) problems.push(`${path} isn't a valid number`);
+  // A negative amount would quietly swap debit and credit.
+  if (type === "number" && /(^|\.)amount$/.test(path) && !/^lines\[/.test(path) && (value as number) < 0) {
+    problems.push(`${path} can't be negative: give the amount as it is and say which side it goes on`);
+  }
   if (schema.enum && !schema.enum.includes(value)) {
     problems.push(`${path} should be one of ${schema.enum.map((e) => `'${e}'`).join(", ")}, not '${value}'`);
   }
@@ -52,6 +57,8 @@ function check(value: unknown, schema: Schema, path: string, problems: string[])
 export function validateArgs(tool: string, schema: unknown, args: Record<string, unknown>): Record<string, unknown> {
   const problems: string[] = [];
   const checked = check(args, schema as Schema, "", problems) as Record<string, unknown>;
+  const [from, to] = [checked?.from ?? checked?.fromDate, checked?.to ?? checked?.toDate].map((d) => (typeof d === "string" ? normalizeDate(d) : null));
+  if (from && to && from.split("-").reverse().join("") > to.split("-").reverse().join("")) problems.push(`the period is the wrong way round: ${from} is after ${to}`);
   if (problems.length > 0) {
     const shown = problems.slice(0, 6).join("; ") + (problems.length > 6 ? `; and ${problems.length - 6} more` : "");
     throw new Error(`Nothing was done: ${tool} was called with wrong fields: ${shown}.`);

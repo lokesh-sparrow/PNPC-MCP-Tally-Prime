@@ -1,0 +1,25 @@
+<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <CURRENCY NAME="{{ symbol }}" ACTION="Create">
+            <NAME>{{ symbol }}</NAME>
+            <ORIGINALNAME>{{ symbol }}</ORIGINALNAME>
+            <MAILINGNAME>{{ name }}</MAILINGNAME>
+            <EXPANDEDSYMBOL>{{ name }}</EXPANDEDSYMBOL>
+            {% if decimalName %}<DECIMALSYMBOL>{{ decimalName }}</DECIMALSYMBOL>{% endif %}
+            <ISSUFFIX>{% if symbolAfterAmount %}Yes{% else %}No{% endif %}</ISSUFFIX>
+            <HASSPACE>Yes</HASSPACE>
+            <DECIMALPLACES>{{ decimalPlaces }}</DECIMALPLACES>
+            <DECIMALPLACESFORPRINTING>{{ decimalPlaces }}</DECIMALPLACESFORPRINTING>
+          </CURRENCY>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>

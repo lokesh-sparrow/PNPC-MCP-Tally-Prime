@@ -89,13 +89,8 @@ tool — each holds only the **most recent** call's result, not an
 accumulating history. Calling `get_profit_and_loss` for a different period
 wipes and replaces the table, it doesn't add to it.
 
-`balance_sheet` and `trial_balance` come from genuinely different Tally
-export shapes than `profit_and_loss`/`stock_summary` — Tally's own report
-XML uses bespoke, per-report field names with no shared schema — Balance
-Sheet returns `BSNAME`/`BSAMT` parallel arrays, Trial Balance returns
-`DSPACCNAME`/`DSPACCINFO`. Each report gets its own parser in
-`src/db.ts`/`src/tools.ts`, not one generic flattener — a real design
-constraint discovered by inspecting live data, not a stylistic choice.
+`balance_sheet` and `trial_balance` hold the same rows as their report tools,
+which `src/statements.ts` makes from Tally's own layout.
 
 `vat_summary`/`gst_summary` aren't from canned Tally reports at all —
 Tally's own UAE VAT return ("Vat Return and Annexures") and India GST

@@ -14,10 +14,9 @@
             <ADDITIONALUNITS>{{ additionalUnit }}</ADDITIONALUNITS>
             <CONVERSION>{{ conversion }}</CONVERSION>
             {% else %}<ISSIMPLEUNIT>Yes</ISSIMPLEUNIT>
-            <SYMBOL>{{ symbol }}</SYMBOL>
             <DECIMALPLACES>{{ decimalPlaces }}</DECIMALPLACES>
             {% endif %}
-            {% if formalName %}<FORMALNAME>{{ formalName }}</FORMALNAME>{% endif %}
+            {% if formalName %}<ORIGINALNAME>{{ formalName }}</ORIGINALNAME>{% endif %}
           </UNIT>
         </TALLYMESSAGE>
       </REQUESTDATA>

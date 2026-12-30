@@ -15,8 +15,12 @@
             <NAME>{{ name }}</NAME>
             <PARENT>{{ parent }}</PARENT>
             {% if numberingMethod %}<NUMBERINGMETHOD>{{ numberingMethod }}</NUMBERINGMETHOD>{% endif %}
-            {% if abbreviation %}<VCHTYPEABBREV>{{ abbreviation }}</VCHTYPEABBREV>{% endif %}
-            {% if preventDuplicates is not undefined %}<PREVENTDUPLICATES>{{ "Yes" if preventDuplicates else "No" }}</PREVENTDUPLICATES>{% endif %}
+            {% if abbreviation %}<MAILINGNAME>{{ abbreviation }}</MAILINGNAME>{% endif %}
+            {% if preventDuplicates is not undefined %}<VOUCHERNUMBERSERIES.LIST>
+              <NAME>Default</NAME>
+              {% if numberingMethod %}<NUMBERINGMETHOD>{{ numberingMethod }}</NUMBERINGMETHOD>{% endif %}
+              <PREVENTDUPLICATES>{{ "Yes" if preventDuplicates else "No" }}</PREVENTDUPLICATES>
+            </VOUCHERNUMBERSERIES.LIST>{% endif %}
             {% if useAsManufacturingJournal is not undefined %}<ASMFGJRNL>{{ "Yes" if useAsManufacturingJournal else "No" }}</ASMFGJRNL>{% endif %}
             {% for key, value in extraFields %}<{{ key }}>{{ value }}</{{ key }}>
             {% endfor %}
