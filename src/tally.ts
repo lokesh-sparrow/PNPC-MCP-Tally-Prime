@@ -142,7 +142,12 @@ async function assertOpenHere(xml: string): Promise<void> {
   }
 }
 
-async function send(xml: string, timeout = TIMEOUT_MS): Promise<string> {
+// Never connected, so nothing can have reached Tally.
+const NOT_REACHED = /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/;
+const MAY_BE_SAVED =
+  " TELL THE USER — this may ALREADY BE SAVED. Don't send it again: look for it first with search_vouchers (or get_ledgers for a master), once Tally answers. If it is there, it isn't in list_changes.";
+
+async function send(xml: string, timeout = TIMEOUT_MS, again = true): Promise<string> {
   let res: Response;
   const url = tallyAddress();
   try {
@@ -158,13 +163,18 @@ async function send(xml: string, timeout = TIMEOUT_MS): Promise<string> {
     if (err instanceof Error && err.name === "TimeoutError") {
       throw new TallyConnectionError(
         `Tally did not respond within ${timeout / 1000}s at ${url}. Is it busy or hung?` +
-          (xml.includes("<IMPORTDATA>")
-            ? " TELL THE USER — this may ALREADY BE SAVED. Don't send it again: look for it first with search_vouchers (or get_ledgers for a master), once Tally answers. If it is there, it isn't in list_changes."
-            : "")
+          (xml.includes("<IMPORTDATA>") ? MAY_BE_SAVED : "")
       );
     }
+    const cause = err instanceof Error ? (err.cause as { code?: string; errors?: { code?: string }[] } | undefined) : undefined;
+    const code = cause?.code ?? cause?.errors?.[0]?.code ?? "";
+    if (code && !NOT_REACHED.test(code)) {
+      // The connection broke off. A question can be asked again; a save can't.
+      if (xml.includes("<IMPORTDATA>")) throw new TallyConnectionError(`The connection to Tally at ${url} broke off while saving (${code}).${MAY_BE_SAVED}`);
+      if (again) return send(xml, timeout, false);
+    }
     throw new TallyConnectionError(
-      `Could not reach TallyPrime at ${url}. Make sure TallyPrime is running and ` +
+      `Could not reach TallyPrime at ${url}${code ? ` (${code})` : ""}. Make sure TallyPrime is running and ` +
         `the HTTP gateway is enabled (F1 > Settings > Connectivity).`
     );
   }

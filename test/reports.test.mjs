@@ -148,6 +148,32 @@ test("the SQL cache never mixes companies, and says what it holds", async () => 
   await assert.rejects(as("A", () => runSql("SELECT * INTO TEMP x FROM ledgers")), /read-only/);
 });
 
+test("a connection that breaks off: a question is asked again, a save is not", async () => {
+  let [asked, saves] = [0, 0];
+  const shaky = createServer((req, res) => {
+    const parts = [];
+    req.on("data", (d) => parts.push(d));
+    req.on("end", () => {
+      const xml = Buffer.concat(parts).toString("utf16le");
+      if (xml.includes("<IMPORTDATA>")) return saves++, req.socket.destroy();
+      if (xml.includes("<Q>") && ++asked === 1) return req.socket.destroy();
+      res.setHeader("content-type", "text/xml; charset=utf-16");
+      res.end(Buffer.from('<ENVELOPE><COMPANY NAME="F"></COMPANY></ENVELOPE>', "utf16le"));
+    });
+  });
+  await new Promise((r) => shaky.listen(0, "127.0.0.1", r));
+  try {
+    const url = `http://127.0.0.1:${shaky.address().port}`;
+    const as = (xml) => runForCompany("F", undefined, () => tallyRequestText(xml), undefined, url);
+    assert.match(await as("<Q></Q>"), /COMPANY NAME="F"/);
+    assert.equal(asked, 2);
+    await assert.rejects(as("<ENVELOPE><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>X</REPORTNAME></REQUESTDESC><REQUESTDATA></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"), /may ALREADY BE SAVED/);
+    assert.equal(saves, 1);
+  } finally {
+    shaky.close();
+  }
+});
+
 test("loading a period again clears the warning, and an alias isn't a table", async () => {
   books = { ledgers: LEDGERS, vouchers: [v([["Sales", 5], ["Customer", -5]])] };
   const as = (work) => runForCompany("D", undefined, work);
